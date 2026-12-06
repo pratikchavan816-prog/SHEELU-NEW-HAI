@@ -10,6 +10,7 @@ import {
   mapPriceList,
   recordLogin,
 } from '../lib/api.js';
+import { fetchMe } from '../lib/platform.js';
 
 const AppContext = createContext(null);
 
@@ -28,6 +29,7 @@ export function AppProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [me, setMe] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [salon, setSalon] = useState(null);
   const [services, setServices] = useState([]);
@@ -125,6 +127,29 @@ export function AppProvider({ children }) {
     reloadProfile();
   }, [reloadProfile]);
 
+  /* ------------------------------------------------------- platform role */
+  // sheelu_me() resolves the authoritative role (customer / owner / super_admin)
+  // from the database, including any salon the user owns or is a backup owner of.
+  const reloadMe = useCallback(async () => {
+    if (!supabase || !user) {
+      setMe(null);
+      return null;
+    }
+    try {
+      const row = await fetchMe(supabase);
+      setMe(row || null);
+      return row;
+    } catch (error) {
+      if (isMissingSchemaError(error)) setSchemaMissing(true);
+      setMe(null);
+      return null;
+    }
+  }, [supabase, user]);
+
+  useEffect(() => {
+    reloadMe();
+  }, [reloadMe]);
+
   /* -------------------------------------------------------------- auth */
   useEffect(() => {
     if (!supabase) return undefined;
@@ -179,6 +204,9 @@ export function AppProvider({ children }) {
       user,
       profile,
       isAdmin,
+      me,
+      isSuper: Boolean(me?.isSuper || me?.role === 'super_admin'),
+      ownerSalonId: me?.salonId || (me?.backupSalonIds && me.backupSalonIds[0]) || null,
       salon,
       services,
       salonWhatsApp,
@@ -197,6 +225,8 @@ export function AppProvider({ children }) {
       user,
       profile,
       isAdmin,
+      me,
+      reloadMe,
       salon,
       services,
       salonWhatsApp,
