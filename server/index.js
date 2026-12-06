@@ -1,6 +1,8 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +63,95 @@ export function buildPublicConfig(env = process.env) {
     currency: 'INR',
   };
 }
+
+/**
+ * Which optional integrations are actually provisioned on this server.
+ * The UI uses this to show an honest "not configured" state instead of
+ * pretending a message or payment went through.
+ */
+export function buildFeatures(env = process.env) {
+  const razorpayKeys = Boolean(
+    (env.RAZORPAY_KEY_ID || '').trim() && (env.RAZORPAY_KEY_SECRET || '').trim()
+  );
+  const serviceRole = Boolean((env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
+  const whatsapp = Boolean(
+    (env.WHATSAPP_TOKEN || '').trim() && (env.WHATSAPP_PHONE_NUMBER_ID || '').trim()
+  );
+  return {
+    onlinePayments: {
+      configured: razorpayKeys && serviceRole,
+      gateway: razorpayKeys ? 'razorpay' : null,
+      serverWriteKey: serviceRole,
+      webhook: Boolean((env.RAZORPAY_WEBHOOK_SECRET || '').trim()),
+      missing: [
+        ...(razorpayKeys ? [] : ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET']),
+        ...(serviceRole ? [] : ['SUPABASE_SERVICE_ROLE_KEY']),
+      ],
+    },
+    whatsapp: {
+      configured: whatsapp,
+      webhook: Boolean((env.WHATSAPP_VERIFY_TOKEN || '').trim()),
+      missing: [
+        ...(whatsapp ? [] : ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']),
+        ...((env.WHATSAPP_VERIFY_TOKEN || '').trim() ? [] : ['WHATSAPP_VERIFY_TOKEN']),
+      ],
+    },
+    // These are configured inside the Supabase dashboard, not in this server, so
+    // they cannot be detected from environment variables.
+    googleOAuth: { configured: null, note: 'Configured in Supabase → Authentication → Providers' },
+    phoneOtp: { configured: null, note: 'Requires an SMS provider in Supabase → Authentication' },
+  };
+}
+
+/** Absolute public URL of this deployment, honouring the hosting proxy. */
+export function publicBaseUrl(req) {
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .toString()
+    .split(',')[0]
+    .trim();
+  const host = (req.headers['x-forwarded-host'] || req.get('host') || '')
+    .toString()
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+/** Minimal Supabase REST helpers using the service-role key (server only). */
+async function sbRest(env, pathname, { method = 'GET', body, prefer } = {}) {
+  const url = (env.SUPABASE_URL || '').trim();
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) throw new Error('server_write_key_missing');
+  const res = await fetch(`${url}/rest/v1/${pathname}`, {
+    method,
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      ...(prefer ? { Prefer: prefer } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const detail = typeof data === 'string' ? data : JSON.stringify(data);
+    throw new Error(`supabase_rest_${res.status}: ${detail}`.slice(0, 300));
+  }
+  return data;
+}
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 
 export function createApp(env = process.env) {
   const app = express();
