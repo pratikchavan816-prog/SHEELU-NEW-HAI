@@ -11,6 +11,7 @@ import {
   normalizePhone,
   shortRef,
   statusKey,
+  statusLabelKey,
   whatsappLink,
 } from '../lib/salon.js';
 import { WhatsAppIcon, ScissorsIcon } from '../components/Icons.jsx';
