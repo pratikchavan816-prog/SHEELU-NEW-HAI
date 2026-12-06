@@ -17,6 +17,8 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resetSent, setResetSent] = useState(false);
+  const [notConfirmed, setNotConfirmed] = useState(false);
+  const [resent, setResent] = useState(false);
 
   useEffect(() => {
     if (user) navigate(next, { replace: true });
@@ -25,6 +27,7 @@ export default function Login() {
   async function handleSubmit(event) {
     event.preventDefault();
     setError('');
+    setResent(false);
     setBusy(true);
     const { error: signInError } = await supabase.auth.signInWithPassword({
       email: email.trim(),
@@ -32,10 +35,34 @@ export default function Login() {
     });
     setBusy(false);
     if (signInError) {
-      setError(t(authErrorKey(signInError)));
+      const key = authErrorKey(signInError);
+      setNotConfirmed(key === 'auth.err.notConfirmed');
+      setError(t(key));
       return;
     }
     navigate(next, { replace: true });
+  }
+
+  /** Re-sends the Supabase signup confirmation email for this address. */
+  async function handleResend() {
+    setError('');
+    setResent(false);
+    if (!email.trim()) {
+      setError(t('auth.err.email'));
+      return;
+    }
+    setBusy(true);
+    const { error: resendError } = await supabase.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: { emailRedirectTo: `${window.location.origin}/login` },
+    });
+    setBusy(false);
+    if (resendError) {
+      setError(t(authErrorKey(resendError)));
+      return;
+    }
+    setResent(true);
   }
 
   async function handleReset() {
@@ -109,6 +136,7 @@ export default function Login() {
 
             {error && <div className="notice notice-error">{error}</div>}
             {resetSent && <div className="notice notice-ok">{t('auth.login.resetSent')}</div>}
+            {resent && <div className="notice notice-ok">{t('auth.login.resent')}</div>}
 
             <button type="submit" className="btn btn-gold btn-block" disabled={busy}>
               {busy ? t('auth.login.submitting') : t('auth.login.submit')}
@@ -122,6 +150,17 @@ export default function Login() {
             >
               {t('auth.login.forgot')}
             </button>
+
+            {notConfirmed && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-block"
+                onClick={handleResend}
+                disabled={busy}
+              >
+                {busy ? t('auth.login.resending') : t('auth.login.resend')}
+              </button>
+            )}
           </form>
 
           <p className="auth-foot">
