@@ -317,6 +317,7 @@ grant select, insert, update on public.appointments to authenticated;
 grant select, insert on public.login_events to authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
 grant execute on function public.record_login(text) to authenticated;
+grant execute on function public.booked_slots(date) to anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 9. OWNER BOOTSTRAP — do this after registering the salon owner account
