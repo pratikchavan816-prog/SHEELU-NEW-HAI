@@ -5,8 +5,8 @@ import { useApp } from '../context/AppContext.jsx';
 import ConfigRequired from '../components/ConfigRequired.jsx';
 import { CheckIcon, WhatsAppIcon, ScissorsIcon } from '../components/Icons.jsx';
 import {
-  FALLBACK_SERVICES,
   TIME_SLOTS,
+  buildBookingMessage,
   formatDate,
   formatINR,
   formatTime,
@@ -15,16 +15,17 @@ import {
   shortRef,
   todayISO,
   whatsappLink,
-  buildBookingMessage,
 } from '../lib/salon.js';
+import { bookingView, createBooking, fetchBookedSlots } from '../lib/api.js';
 
 export default function Booking() {
   const { t, lang } = useI18n();
-  const { supabase, configured, user, profile, salonWhatsApp } = useApp();
+  const { supabase, configured, user, profile, salon, services, salonWhatsApp } = useApp();
   const [searchParams] = useSearchParams();
 
-  const [services, setServices] = useState(FALLBACK_SERVICES);
-  const [slug, setSlug] = useState(searchParams.get('service') || FALLBACK_SERVICES[0].slug);
+  const bookable = useMemo(() => services.filter((service) => service.inDb && service.active), [services]);
+
+  const [slug, setSlug] = useState(searchParams.get('service') || '');
   const [date, setDate] = useState(todayISO());
   const [time, setTime] = useState('');
   const [notes, setNotes] = useState('');
@@ -37,144 +38,99 @@ export default function Booking() {
   const minDate = todayISO();
   const maxDate = maxBookingISO(60);
 
-  const service = useMemo(
-    () => services.find((s) => s.slug === slug) || services[0],
-    [services, slug]
-  );
+  const service = useMemo(() => {
+    if (!bookable.length) return null;
+    return bookable.find((item) => item.slug === slug) || bookable[0];
+  }, [bookable, slug]);
 
-  // Live price list (falls back to the salon's published list if the DB is not ready).
   useEffect(() => {
-    if (!supabase) {
-      setServices(FALLBACK_SERVICES);
-      return;
-    }
-    let active = true;
-    supabase
-      .from('services')
-      .select('id, slug, name_en, name_hi, description_en, description_hi, price_inr, duration_minutes, sort_order, active')
-      .eq('active', true)
-      .order('sort_order', { ascending: true })
-      .then(({ data }) => {
-        if (!active || !data || data.length === 0) return;
-        setServices(data);
-      });
-    return () => {
-      active = false;
-    };
-  }, [supabase]);
+    if (!slug && bookable.length) setSlug(bookable[0].slug);
+  }, [bookable, slug]);
 
+  /* Times already requested for the chosen date (public read, real data). */
   const loadSlots = useCallback(async () => {
-    if (!supabase || !date) {
+    if (!supabase || !salon?.id || !date) {
       setTaken([]);
       return;
     }
     setSlotsLoading(true);
-    const { data, error: slotError } = await supabase.rpc('booked_slots', { p_date: date });
-    setSlotsLoading(false);
-    if (slotError) {
+    try {
+      const slots = await fetchBookedSlots(supabase, salon.id, date);
+      setTaken(slots);
+    } catch {
       setTaken([]);
-      return;
+    } finally {
+      setSlotsLoading(false);
     }
-    setTaken(
-      (data || []).map((row) => {
-        const value = typeof row === 'string' ? row : row.appointment_time;
-        return String(value || '').slice(0, 5);
-      })
-    );
-  }, [supabase, date]);
+  }, [supabase, salon?.id, date]);
 
   useEffect(() => {
-    if (!user) return;
     loadSlots();
-  }, [user, loadSlots]);
-
-  const waMessage = created
-    ? buildBookingMessage({
-        t,
-        lang,
-        booking: {
-          ...created,
-          service_name: created.service_name,
-        },
-      })
-    : '';
-  const waHref = created ? whatsappLink(salonWhatsApp, waMessage) : null;
+  }, [loadSlots]);
 
   async function handleSubmit(event) {
     event.preventDefault();
     setError('');
-    if (!service || !date || !time) {
+
+    if (!service?.dbId || !date || !time) {
       setError(t('book.errorRequired'));
       return;
     }
-    if (taken.includes(time)) {
-      setError(t('book.slotTaken'));
+    if (`${date}T${time}` < new Date().toISOString().slice(0, 16)) {
+      setError(t('book.errorSlot'));
       return;
     }
+
     setSubmitting(true);
-    const { data, error: insertError } = await supabase
-      .from('appointments')
-      .insert({
-        customer_id: user.id,
-        customer_name: profile?.full_name || user.email,
-        customer_phone: profile?.phone || null,
-        service_id: service.id || null,
-        service_name: serviceName(service, lang),
-        price_inr: service.price_inr,
-        appointment_date: date,
-        appointment_time: `${time}:00`,
-        notes: notes.trim() || null,
-        status: 'pending',
-      })
-      .select()
-      .single();
-    setSubmitting(false);
+    try {
+      const row = await createBooking(supabase, {
+        serviceId: service.dbId,
+        date,
+        time,
+        customerName: profile?.full_name || user?.user_metadata?.full_name || 'Customer',
+        phone: profile?.phone || user?.user_metadata?.phone || '',
+        notes,
+      });
 
-    if (insertError) {
-      const msg = insertError.message || '';
-      if (msg.includes('duplicate') || msg.includes('unique')) setError(t('book.slotTaken'));
-      else setError(`${t('book.errorGeneric')} (${msg})`);
-      return;
+      setCreated(bookingView(row, services));
+      setTime('');
+      setNotes('');
+      loadSlots();
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (code === '23505') setError(t('book.errorTaken'));
+      else if (code === '28000') setError(t('book.errorSession'));
+      else setError(t('book.errorGeneric'));
+    } finally {
+      setSubmitting(false);
     }
-    setCreated(data);
-    setTime('');
-    setNotes('');
-    loadSlots();
   }
 
-  function resetForm() {
-    setCreated(null);
-    setError('');
-    setTime('');
-    setNotes('');
-    loadSlots();
-  }
-
+  /* ------------------------------------------------------------ guards */
   if (!configured) {
     return (
-      <div className="container section">
+      <div className="container section--tight">
         <ConfigRequired />
       </div>
     );
   }
 
   if (!user) {
+    const next = encodeURIComponent(`/book${slug ? `?service=${slug}` : ''}`);
     return (
-      <div className="container section">
+      <div className="container section--tight">
         <div className="auth-wrap">
-          <div className="card auth-card">
+          <div className="auth-card card">
             <div className="auth-head">
               <span className="eyebrow">{t('nav.book')}</span>
               <h1>{t('book.signInTitle')}</h1>
-              <p className="lead" style={{ margin: '0 auto' }}>
-                {t('book.signInBody')}
-              </p>
+              <p className="help">{t('book.signInBody')}</p>
             </div>
-            <div className="stack">
-              <Link className="btn btn-gold btn-block" to="/login?next=%2Fbook">
+            <div className="btn-row">
+              <Link className="btn btn-gold" to={`/login?next=${next}`}>
                 {t('book.signInCta')}
               </Link>
-              <Link className="btn btn-outline btn-block" to="/register">
+              <Link className="btn btn-outline" to={`/register?next=${next}`}>
                 {t('nav.register')}
               </Link>
             </div>
@@ -184,219 +140,214 @@ export default function Booking() {
     );
   }
 
+  /* ------------------------------------------------------------ success */
   if (created) {
+    const message = buildBookingMessage({
+      t,
+      lang,
+      booking: created,
+      salonName: salon?.name || 'SHEELU NEW HAIR',
+    });
+    const waHref = whatsappLink(salonWhatsApp, message);
+
     return (
-      <div className="container section">
-        <div className="card success-card">
+      <div className="container section--tight">
+        <div className="success-card card">
           <div className="success-icon">
             <CheckIcon />
           </div>
           <h1>{t('book.successTitle')}</h1>
-          <p className="lead" style={{ margin: '0 auto' }}>
-            {t('book.successBody')}
-          </p>
-          <span className="ref-badge">
-            {t('book.reference')}: {shortRef(created.id)}
-          </span>
+          <p className="lead">{t('book.successBody')}</p>
 
-          <div className="stack-sm" style={{ width: '100%', maxWidth: 420 }}>
+          <div className="summary mt-2">
             <div className="summary-row">
-              <span className="k">{t('book.service')}</span>
-              <span className="v">{created.service_name}</span>
+              <span>{t('book.service')}</span>
+              <strong>{lang === 'hi' ? created.service_name_hi : created.service_name}</strong>
             </div>
             <div className="summary-row">
-              <span className="k">{t('book.date')}</span>
-              <span className="v">{formatDate(created.appointment_date, lang)}</span>
+              <span>{t('book.date')}</span>
+              <strong>{formatDate(created.appointment_date, lang)}</strong>
             </div>
             <div className="summary-row">
-              <span className="k">{t('book.time')}</span>
-              <span className="v">{formatTime(created.appointment_time, lang)}</span>
+              <span>{t('book.time')}</span>
+              <strong>{formatTime(created.appointment_time, lang)}</strong>
             </div>
             <div className="summary-row">
-              <span className="k">{t('book.total')}</span>
-              <span className="v gold">{formatINR(created.price_inr)}</span>
+              <span>{t('book.reference')}</span>
+              <strong className="ref-badge">{shortRef(created.id)}</strong>
             </div>
-            <div className="summary-row" style={{ borderBottom: 0 }}>
-              <span className="k">{t('admin.col.status')}</span>
-              <span className="status-chip status-pending">{t('status.pending')}</span>
+            <div className="summary-row summary-total">
+              <span>{t('book.total')}</span>
+              <strong>{formatINR(created.price_inr)}</strong>
             </div>
           </div>
 
-          <p className="help">{t('book.statusNote')}</p>
+          {waHref ? (
+            <a className="btn btn-wa mt-2" href={waHref} target="_blank" rel="noopener noreferrer">
+              <WhatsAppIcon style={{ width: 18, height: 18 }} />
+              {t('book.successWhatsApp')}
+            </a>
+          ) : (
+            <p className="notice notice-warn mt-2">{t('book.successNoWhatsApp')}</p>
+          )}
 
-          <div className="btn-row" style={{ justifyContent: 'center' }}>
-            {waHref ? (
-              <a className="btn btn-wa" href={waHref} target="_blank" rel="noopener noreferrer">
-                <WhatsAppIcon style={{ width: 18, height: 18 }} />
-                {t('book.successWhatsApp')}
-              </a>
-            ) : (
-              <span className="notice notice-warn">{t('book.successNoWhatsApp')}</span>
-            )}
-            <Link className="btn btn-outline" to="/account">
-              {t('account.appointments')}
-            </Link>
-            <button type="button" className="btn btn-ghost" onClick={resetForm}>
+          <div className="btn-row mt-2">
+            <button type="button" className="btn btn-outline" onClick={() => setCreated(null)}>
               {t('book.successNew')}
             </button>
+            <Link className="btn btn-gold" to="/account">
+              {t('book.successAccount')}
+            </Link>
           </div>
         </div>
       </div>
     );
   }
 
+  /* -------------------------------------------------------------- form */
   return (
-    <div className="container section">
+    <div className="container section section--tight">
       <div className="page-head">
-        <div>
-          <span className="eyebrow">{t('nav.book')}</span>
-          <h1>{t('book.title')}</h1>
-          <p className="lead">{t('book.lead')}</p>
-        </div>
-        <Link className="btn btn-ghost btn-sm" to="/account">
-          {t('account.appointments')}
-        </Link>
+        <span className="eyebrow">{t('nav.book')}</span>
+        <h1>{t('book.title')}</h1>
+        <p className="lead">{t('book.lead')}</p>
       </div>
 
-      <form className="booking-grid" onSubmit={handleSubmit}>
-        <div className="card booking-form">
+      {!bookable.length && (
+        <div className="notice notice-warn">
+          {t('book.priceListMissing')}{' '}
+          <Link to="/admin">{t('nav.admin')}</Link>
+        </div>
+      )}
+
+      <div className="booking-grid">
+        <form className="booking-form card" onSubmit={handleSubmit}>
           <div className="step-block">
-            <div className="step-title">
-              <span className="num">1</span>
-              {t('book.step1')}
-            </div>
+            <h2 className="step-title">{t('book.step1')}</h2>
             <div className="service-options">
-              {services.map((item) => (
-                <button
-                  type="button"
+              {bookable.map((item) => (
+                <label
                   key={item.slug}
-                  className={`service-option${slug === item.slug ? ' active' : ''}`}
-                  onClick={() => setSlug(item.slug)}
-                  aria-pressed={slug === item.slug}
+                  className={`service-option${service?.slug === item.slug ? ' is-active' : ''}`}
                 >
-                  <span>{serviceName(item, lang)}</span>
-                  <span className="opt-price">{formatINR(item.price_inr)}</span>
-                </button>
+                  <input
+                    type="radio"
+                    name="service"
+                    value={item.slug}
+                    checked={service?.slug === item.slug}
+                    onChange={() => setSlug(item.slug)}
+                  />
+                  <span className="service-name">{serviceName(item, lang)}</span>
+                  <span className="service-price">{formatINR(item.price_inr)}</span>
+                </label>
               ))}
             </div>
           </div>
 
           <div className="step-block">
-            <div className="step-title">
-              <span className="num">2</span>
-              {t('book.step2')}
+            <h2 className="step-title">{t('book.step2')}</h2>
+            <div className="form-grid">
+              <div className="field">
+                <label className="label" htmlFor="booking-date">
+                  {t('book.date')}
+                </label>
+                <input
+                  id="booking-date"
+                  className="input"
+                  type="date"
+                  value={date}
+                  min={minDate}
+                  max={maxDate}
+                  onChange={(event) => {
+                    setDate(event.target.value);
+                    setTime('');
+                  }}
+                  required
+                />
+              </div>
             </div>
-            <div className="field">
-              <label className="label" htmlFor="appointment-date">
-                {t('book.date')}
-              </label>
-              <input
-                id="appointment-date"
-                className="input"
-                type="date"
-                value={date}
-                min={minDate}
-                max={maxDate}
-                onChange={(event) => {
-                  setDate(event.target.value);
-                  setTime('');
-                }}
-                required
-              />
-            </div>
-          </div>
 
-          <div className="step-block">
-            <div className="step-title">
-              <span className="num">3</span>
-              {t('book.step3')}
-            </div>
-            {slotsLoading && (
-              <p className="help">
-                <span className="spinner" aria-hidden="true" /> {t('common.loading')}
-              </p>
-            )}
-            <div className="slot-grid">
+            <div className="slot-grid mt-2">
               {TIME_SLOTS.map((slot) => {
                 const isTaken = taken.includes(slot);
                 return (
                   <button
-                    type="button"
                     key={slot}
-                    className={`slot${time === slot ? ' active' : ''}${isTaken ? ' taken' : ''}`}
-                    disabled={isTaken}
+                    type="button"
+                    className={`slot${time === slot ? ' is-active' : ''}${isTaken ? ' is-taken' : ''}`}
                     onClick={() => setTime(slot)}
                     aria-pressed={time === slot}
-                    title={isTaken ? t('book.slotTaken') : formatTime(slot, lang)}
+                    title={isTaken ? t('book.slotTaken') : undefined}
                   >
                     {formatTime(slot, lang)}
+                    {isTaken && <span className="sr-only"> — {t('book.slotTaken')}</span>}
                   </button>
                 );
               })}
             </div>
-            <p className="help">{t('book.pendingSlots')}</p>
+            <p className="help mt-2">{t('book.pendingSlots')}</p>
           </div>
 
-          <div className="field">
-            <label className="label" htmlFor="notes">
-              {t('book.notes')} ({t('common.optional')})
-            </label>
-            <textarea
-              id="notes"
-              className="textarea"
-              value={notes}
-              maxLength={400}
-              placeholder={t('book.notesPh')}
-              onChange={(event) => setNotes(event.target.value)}
-            />
+          <div className="step-block">
+            <h2 className="step-title">{t('book.step3')}</h2>
+            <div className="field">
+              <label className="label" htmlFor="booking-notes">
+                {t('book.notes')} <span className="muted">({t('common.optional')})</span>
+              </label>
+              <textarea
+                id="booking-notes"
+                className="textarea"
+                rows={3}
+                placeholder={t('book.notesPh')}
+                value={notes}
+                maxLength={400}
+                onChange={(event) => setNotes(event.target.value)}
+              />
+            </div>
           </div>
 
-          {error && <div className="notice notice-error">{error}</div>}
+          {error && <p className="notice notice-error">{error}</p>}
 
-          <button type="submit" className="btn btn-gold btn-block" disabled={submitting}>
-            {submitting ? (
-              <>
-                <span className="spinner" aria-hidden="true" /> {t('book.submitting')}
-              </>
-            ) : (
-              <>
-                <ScissorsIcon style={{ width: 18, height: 18 }} />
-                {t('book.submit')}
-              </>
-            )}
+          <button
+            type="submit"
+            className="btn btn-gold btn-block"
+            disabled={submitting || !bookable.length}
+          >
+            {submitting ? t('book.submitting') : t('book.submit')}
           </button>
-        </div>
+          <p className="help mt-2">{t('book.statusNote')}</p>
+        </form>
 
-        <aside className="card summary">
-          <h2 className="summary-title">{t('book.summary')}</h2>
+        <aside className="summary card">
+          <span className="eyebrow">{t('book.summary')}</span>
           <div className="summary-row">
-            <span className="k">{t('book.service')}</span>
-            <span className="v">{service ? serviceName(service, lang) : '—'}</span>
+            <span>{t('book.service')}</span>
+            <strong>{service ? serviceName(service, lang) : '—'}</strong>
           </div>
           <div className="summary-row">
-            <span className="k">{t('book.date')}</span>
-            <span className="v">{date ? formatDate(date, lang) : '—'}</span>
+            <span>{t('book.date')}</span>
+            <strong>{formatDate(date, lang)}</strong>
           </div>
           <div className="summary-row">
-            <span className="k">{t('book.time')}</span>
-            <span className="v">{time ? formatTime(time, lang) : '—'}</span>
+            <span>{t('book.time')}</span>
+            <strong>{time ? formatTime(time, lang) : '—'}</strong>
           </div>
           <div className="summary-row">
-            <span className="k">{t('book.duration')}</span>
-            <span className="v">
+            <span>{t('book.duration')}</span>
+            <strong>
               {service ? `${service.duration_minutes} ${t('common.min')}` : '—'}
-            </span>
+            </strong>
           </div>
-          <div className="summary-total">
-            <span className="k">{t('book.total')}</span>
-            <span className="v">{formatINR(service?.price_inr || 0)}</span>
+          <div className="summary-row summary-total">
+            <span>{t('book.total')}</span>
+            <strong>{service ? formatINR(service.price_inr) : '—'}</strong>
           </div>
-          <p className="help">{t('book.statusNote')}</p>
-          <div className="notice">
-            {t('book.notes')}: {notes ? notes.slice(0, 80) : '—'}
-          </div>
+          <p className="help mt-2">
+            <ScissorsIcon style={{ width: 14, height: 14 }} /> {t('services.note')}
+          </p>
+          {slotsLoading && <p className="help">{t('common.loading')}</p>}
         </aside>
-      </form>
+      </div>
     </div>
   );
 }
