@@ -39,7 +39,7 @@ test('valid credentials mark the app configured and expose only the public anon 
 
 test('the config endpoint returns JSON and never leaks secrets', async () => {
   const app = createApp({ SUPABASE_URL: '', SUPABASE_ANON_KEY: '', SUPABASE_SERVICE_ROLE_KEY: 'secret' });
-  const server = app.listen(0, '127.0.0.1');
+  const server = app.listen(0, '0.0.0.0');
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
   try {
