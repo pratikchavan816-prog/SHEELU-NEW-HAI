@@ -186,6 +186,11 @@ export default function Admin() {
           <h1>{t('admin.title')}</h1>
           <p className="notice notice-warn">{t('admin.schemaMissing')}</p>
           <p className="help">{t('admin.setupHint')}</p>
+          <div className="btn-row mt-2">
+            <Link className="btn btn-gold" to="/setup/database">
+              {t('db.title')}
+            </Link>
+          </div>
         </div>
       </div>
     );

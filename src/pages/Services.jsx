@@ -42,6 +42,14 @@ export default function Services() {
         {source === 'database' ? t('config.statusReady') : t('services.note')}
       </div>
 
+      {source !== 'database' && (
+        <div className="btn-row mt-2">
+          <Link className="btn btn-outline" to="/setup/database">
+            {t('db.title')}
+          </Link>
+        </div>
+      )}
+
       <div className="btn-row mt-3">
         <Link className="btn btn-gold" to="/book">
           {t('home.ctaPrimary')}
