@@ -67,6 +67,16 @@ SALON_WHATSAPP_NUMBER=919876543210</code>
         <code className="code mt-2">{'-- creates the salon + the six services for the signed-in owner\nselect public.sheelu_ensure_salon(\'SHEELU NEW HAIR\', \'919876543210\');'}</code>
       </div>
 
+      <div className="card mt-3">
+        <h2>{t('db.title')}</h2>
+        <p className="lead">{t('db.lead')}</p>
+        <div className="btn-row mt-2">
+          <Link className="btn btn-gold" to="/setup/database">
+            {t('db.openEditor')}
+          </Link>
+        </div>
+      </div>
+
       <div className="btn-row mt-3">
         <Link className="btn btn-gold" to="/register">
           {t('nav.register')}

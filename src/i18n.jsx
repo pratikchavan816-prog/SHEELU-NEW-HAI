@@ -64,6 +64,52 @@ export const translations = {
     'config.statusMissing': 'Supabase not connected',
     'config.envNames': 'Required environment variables',
 
+    'db.eyebrow': 'Database setup',
+    'db.title': 'Apply the database migration',
+    'db.lead':
+      'Run this once in your own Supabase project. It adds the tables, security rules and booking functions this site needs — it never deletes data.',
+    'db.status': 'Migration status',
+    'db.status.checking': 'Checking…',
+    'db.status.applied': 'Applied — the database is ready.',
+    'db.status.missing': 'Not applied yet — the database functions are missing.',
+    'db.status.noconfig': 'Supabase is not connected yet, so there is nothing to check.',
+    'db.status.error': 'Could not reach Supabase. Check the connection and try again.',
+    'db.step1.title': 'Open your Supabase SQL editor',
+    'db.step1.body':
+      'The button below opens the SQL editor of the Supabase project connected to this site.',
+    'db.step2.title': 'Copy the migration',
+    'db.step2.body':
+      'This is the exact supabase/schema.sql from this deployment — nothing is added or removed.',
+    'db.step3.title': 'Paste it and press Run',
+    'db.step3.body':
+      'It is safe to run twice: existing tables, rows and prices are left untouched. No duplicate tables are created.',
+    'db.step4.title': 'Come back and check',
+    'db.step4.body':
+      'Press the check button. When it says applied, register the owner account and open the dashboard.',
+    'db.openEditor': 'Open Supabase SQL editor',
+    'db.editorHint':
+      'No project reference was found — open your Supabase dashboard and pick the project manually.',
+    'db.copy': 'Copy SQL',
+    'db.copied': 'SQL copied — now paste it in the Supabase editor and press Run.',
+    'db.copyManual':
+      'Clipboard is blocked in this browser. The SQL below is selected — press Ctrl+C, or long-press and choose Copy.',
+    'db.download': 'Download schema.sql',
+    'db.recheck': 'Check again',
+    'db.rechecking': 'Checking…',
+    'db.safeTitle': 'What this migration does',
+    'db.safe1':
+      'Adds public.profiles and public.login_events, plus user_id and notes on the existing public.bookings.',
+    'db.safe2':
+      'Reuses the existing salons, services and bookings tables — no duplicate tables are created.',
+    'db.safe3': 'No table is dropped, no row is deleted and no existing price is changed.',
+    'db.sqlError':
+      'The migration file could not be loaded from the server. Open supabase/schema.sql in the repository instead.',
+    'db.afterTitle': 'After it says applied',
+    'db.afterBody':
+      'Register the owner account, then press “Create salon & price list” in the dashboard to publish the six services and switch booking on.',
+    'db.goAdmin': 'Open the dashboard',
+    'db.goRegister': 'Create the owner account',
+
     'home.eyebrow': 'Est. grooming for the modern man',
     'home.titleA': 'Sharp cuts.',
     'home.titleB': 'Timeless class.',
@@ -405,6 +451,52 @@ export const translations = {
     'config.statusReady': 'सुपाबेस जुड़ा है',
     'config.statusMissing': 'सुपाबेस नहीं जुड़ा',
     'config.envNames': 'ज़रूरी एनवायरनमेंट वेरिएबल',
+
+    'db.eyebrow': 'डेटाबेस सेटअप',
+    'db.title': 'डेटाबेस माइग्रेशन लागू करें',
+    'db.lead':
+      'यह स्क्रिप्ट अपने सुपाबेस प्रोजेक्ट में एक बार चलाएँ। यह वेबसाइट के लिए ज़रूरी टेबल, सुरक्षा नियम और बुकिंग फ़ंक्शन जोड़ती है — कोई डेटा नहीं मिटाती।',
+    'db.status': 'माइग्रेशन की स्थिति',
+    'db.status.checking': 'जाँच हो रही है…',
+    'db.status.applied': 'लागू हो गया — डेटाबेस तैयार है।',
+    'db.status.missing': 'अभी लागू नहीं हुआ — डेटाबेस फ़ंक्शन मौजूद नहीं हैं।',
+    'db.status.noconfig': 'सुपाबेस अभी जुड़ा नहीं है, इसलिए जाँचने के लिए कुछ नहीं है।',
+    'db.status.error': 'सुपाबेस तक नहीं पहुँच सके। कनेक्शन देखकर फिर कोशिश करें।',
+    'db.step1.title': 'अपना सुपाबेस SQL एडिटर खोलें',
+    'db.step1.body':
+      'नीचे का बटन इस साइट से जुड़े सुपाबेस प्रोजेक्ट का SQL एडिटर खोलता है।',
+    'db.step2.title': 'माइग्रेशन कॉपी करें',
+    'db.step2.body':
+      'यह इस डिप्लॉयमेंट की असली supabase/schema.sql है — कुछ जोड़ा या हटाया नहीं गया।',
+    'db.step3.title': 'पेस्ट करके Run दबाएँ',
+    'db.step3.body':
+      'दो बार चलाना भी सुरक्षित है: मौजूदा टेबल, डेटा और कीमतें वैसी ही रहती हैं। कोई डुप्लिकेट टेबल नहीं बनती।',
+    'db.step4.title': 'वापस आकर जाँचें',
+    'db.step4.body':
+      'जाँच का बटन दबाएँ। जब लागू दिखे, तब मालिक का अकाउंट रजिस्टर करें और डैशबोर्ड खोलें।',
+    'db.openEditor': 'सुपाबेस SQL एडिटर खोलें',
+    'db.editorHint':
+      'प्रोजेक्ट रेफ़रेंस नहीं मिला — सुपाबेस डैशबोर्ड खोलकर प्रोजेक्ट खुद चुनें।',
+    'db.copy': 'SQL कॉपी करें',
+    'db.copied': 'SQL कॉपी हो गया — अब सुपाबेस एडिटर में पेस्ट करके Run दबाएँ।',
+    'db.copyManual':
+      'इस ब्राउज़र में क्लिपबोर्ड बंद है। नीचे का SQL चुना हुआ है — Ctrl+C दबाएँ, या देर तक दबाकर कॉपी चुनें।',
+    'db.download': 'schema.sql डाउनलोड करें',
+    'db.recheck': 'फिर जाँचें',
+    'db.rechecking': 'जाँच हो रही है…',
+    'db.safeTitle': 'यह माइग्रेशन क्या करता है',
+    'db.safe1':
+      'public.profiles और public.login_events जोड़ता है, और मौजूदा public.bookings में user_id तथा notes जोड़ता है।',
+    'db.safe2':
+      'मौजूदा salons, services और bookings टेबल का ही उपयोग करता है — कोई डुप्लिकेट टेबल नहीं बनती।',
+    'db.safe3': 'कोई टेबल ड्रॉप नहीं होती, कोई पंक्ति नहीं मिटती और कोई कीमत नहीं बदलती।',
+    'db.sqlError':
+      'सर्वर से माइग्रेशन फ़ाइल नहीं मिली। रिपॉज़िटरी में supabase/schema.sql खोलें।',
+    'db.afterTitle': 'लागू होने के बाद',
+    'db.afterBody':
+      'मालिक का अकाउंट रजिस्टर करें, फिर डैशबोर्ड में “सैलून और प्राइस लिस्ट बनाएँ” दबाएँ — छह सेवाएँ प्रकाशित होंगी और बुकिंग चालू हो जाएगी।',
+    'db.goAdmin': 'डैशबोर्ड खोलें',
+    'db.goRegister': 'मालिक का अकाउंट बनाएँ',
 
     'home.eyebrow': 'आधुनिक पुरुषों के लिए प्रीमियम ग्रूमिंग',
     'home.titleA': 'शार्प कट।',
