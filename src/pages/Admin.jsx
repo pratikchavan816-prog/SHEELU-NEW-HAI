@@ -62,10 +62,22 @@ export default function Admin() {
   const [setupWa, setSetupWa] = useState('');
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupError, setSetupError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     if (salon?.whatsapp) setWaInput(salon.whatsapp);
   }, [salon?.whatsapp]);
+
+  // The salon row can arrive after the session does. Retry a couple of times so a
+  // signed-in owner is never left on a "not your salon" screen by a cold load.
+  useEffect(() => {
+    if (!isAdmin || salon || retryCount >= 2) return undefined;
+    const timer = setTimeout(() => {
+      setRetryCount((n) => n + 1);
+      reloadSalon();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [isAdmin, salon, retryCount, reloadSalon]);
 
   /* --------------------------------------------------------------- load */
   const load = useCallback(async () => {
@@ -219,10 +231,33 @@ export default function Admin() {
     </div>
   );
 
-  // The salon row and its price list are public, so a non-empty price list means
-  // the salon is already set up. Offer the setup form only when it truly is not.
-  if (!salon && services.length > 0) {
-    return ownerOnlyCard;
+  // Shown to a signed-in owner while the salon row is still loading.
+  const salonLoadingCard = (
+    <div className="container section--tight">
+      <div className="card">
+        <h1>{t('admin.title')}</h1>
+        <p className="lead">{t('common.loading')}</p>
+        {schemaMissing && (
+          <p className="help">
+            <Link to="/setup/database">{t('setup.nav')}</Link>
+          </p>
+        )}
+        <div className="btn-row mt-2">
+          <button type="button" className="btn btn-gold" onClick={() => reloadSalon()}>
+            {t('common.retry')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  // An owner whose salon row has not arrived yet must not be sent to the setup
+  // form (that would duplicate the salon) or told the salon is not theirs.
+  if (!salon) {
+    if (isAdmin) return salonLoadingCard;
+    // The salon row and its price list are public, so a non-empty price list
+    // means the salon already exists: only its owner may open this dashboard.
+    if (services.length > 0) return ownerOnlyCard;
   }
 
   // No salon row yet: the signed-in owner creates it (and the price list) here.
