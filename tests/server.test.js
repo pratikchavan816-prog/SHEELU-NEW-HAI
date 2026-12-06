@@ -82,7 +82,12 @@ test('schema.sql defines real tables, RLS and the three booking statuses', () =>
     );
   }
   assert.ok(schema.includes("check (status in ('pending', 'confirmed', 'cancelled'))"));
-  assert.ok(schema.includes('create or replace function public.booked_slots'));
-  assert.ok(schema.includes('create or replace function public.record_login'));
+  for (const fn of ['is_admin', 'handle_new_user', 'record_login', 'booked_slots']) {
+    assert.ok(
+      schema.includes(`create or replace function public.${fn}`),
+      `schema is missing function ${fn}`
+    );
+  }
   assert.ok(schema.includes('create trigger on_auth_user_created'));
+  assert.ok(schema.includes('grant execute on function public.booked_slots(date) to anon, authenticated'));
 });
