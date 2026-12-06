@@ -54,21 +54,17 @@ SALON_WHATSAPP_NUMBER=919876543210</code>
               <code className="code mt-2">{'-- File: supabase/schema.sql in this repository\n-- Supabase Dashboard → SQL Editor → paste → Run'}</code>
             )}
             {index === 2 && (
-              <code className="code mt-2">{"update public.app_settings set value = '919876543210' where key = 'whatsapp_number';"}</code>
+              <code className="code mt-2">{'-- after registering, open /admin and press the setup button\n-- or run as the owner: select public.sheelu_ensure_salon(\'SHEELU NEW HAIR\', \'919876543210\');'}</code>
             )}
           </div>
         ))}
       </div>
 
       <div className="card mt-3">
-        <h2>{t('admin.notAuthorized.title')}</h2>
-        <p className="lead">{t('admin.notAuthorized.body')}</p>
-        <ol className="stack-sm" style={{ paddingLeft: '1.2rem' }}>
-          <li>{t('admin.notAuthorized.step1')}</li>
-          <li>{t('admin.notAuthorized.step2')}</li>
-        </ol>
-        <code className="code mt-2">{`update public.app_settings set value = 'owner@example.com' where key = 'admin_emails';
-update public.profiles set role = 'admin' where lower(email) = 'owner@example.com';`}</code>
+        <h2>{t('admin.setup.title')}</h2>
+        <p className="lead">{t('admin.setup.body')}</p>
+        <p className="help mt-2">{t('admin.setup.priceListNote')}</p>
+        <code className="code mt-2">{'-- creates the salon + the six services for the signed-in owner\nselect public.sheelu_ensure_salon(\'SHEELU NEW HAIR\', \'919876543210\');'}</code>
       </div>
 
       <div className="btn-row mt-3">
