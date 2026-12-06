@@ -1,0 +1,34 @@
+{
+  "name": "SHEELU NEW HAIR — Salon Booking",
+  "short_name": "Sheelu Hair",
+  "description": "Premium men's salon and barber shop. Book haircuts, beard trims, facials, hair spa and head massage in English or Hindi.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05060a",
+  "theme_color": "#05060a",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["lifestyle", "shopping"],
+  "icons": [
+    {
+      "src": "/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
