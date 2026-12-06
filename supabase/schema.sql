@@ -927,4 +927,586 @@ grant execute on function public.sheelu_salon_owner_ids(uuid) to authenticated;
         coalesce(s.open_time, '10:00'::time), coalesce(s.close_time, '21:00'::time), false
    from public.salons s
    cross join generate_series(0, 6) as d(weekday)
-  where not exists (select 1 from public.salon_hours h where h.salon_id = s.id);
+-- 10. identity & public catalogue --------------------------------------------
+
+create or replace function public.sheelu_me()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_uid uuid := auth.uid(); v jsonb; v_salon uuid;
+begin
+  if v_uid is null then return jsonb_build_object('authenticated', false); end if;
+  select coalesce(s.id, null) into v_salon
+    from public.salons s where s.owner_id = v_uid order by s.created_at limit 1;
+  select jsonb_build_object(
+    'authenticated', true,
+    'id', p.id,
+    'email', p.email,
+    'fullName', p.full_name,
+    'phone', p.phone,
+    'city', p.city,
+    'role', coalesce(p.role, 'customer'),
+    'status', coalesce(p.status, 'active'),
+    'salonId', v_salon,
+    'backupSalonIds', coalesce((select jsonb_agg(b.salon_id) from public.backup_owners b
+                                  where b.user_id = p.id and b.active), '[]'::jsonb),
+    'isSuper', coalesce(p.role in ('super_admin', 'admin'), false)
+  ) into v
+  from public.profiles p where p.id = v_uid;
+  if v is null then
+    v := jsonb_build_object('authenticated', true, 'id', v_uid, 'role', 'customer',
+                            'status', 'active', 'salonId', null, 'isSuper', false,
+                            'backupSalonIds', '[]'::jsonb);
+  end if;
+  return v;
+end;
+$$;
+
+create or replace function public.sheelu_list_salons()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(row order by row->>'name'), '[]'::jsonb) from (
+    select jsonb_build_object(
+      'id', s.id, 'name', s.name, 'city', s.city, 'address', s.address,
+      'phone', s.phone, 'about', s.about, 'whatsapp', s.whatsapp,
+      'logoUrl', s.logo_url, 'coverUrl', s.cover_url, 'rating', s.rating,
+      'openTime', to_char(coalesce(s.open_time, '10:00'::time), 'HH24:MI'),
+      'closeTime', to_char(coalesce(s.close_time, '21:00'::time), 'HH24:MI'),
+      'paymentPolicy', coalesce(s.payment_policy, 'both'),
+      'onlinePayments', coalesce(s.online_payments, false),
+      'serviceCount', (select count(*) from public.services v where v.salon_id = s.id and coalesce(v.active, true)),
+      'minPrice', (select coalesce(min(v.price_inr), 0) from public.services v where v.salon_id = s.id and coalesce(v.active, true))
+    ) as row
+    from public.salons s
+    where coalesce(s.active, true)
+  ) t;
+$$;
+
+create or replace function public.sheelu_salon_detail(p_salon uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'salon', (select jsonb_build_object(
+        'id', s.id, 'name', s.name, 'city', s.city, 'address', s.address, 'phone', s.phone,
+        'email', s.email, 'about', s.about, 'whatsapp', s.whatsapp, 'logoUrl', s.logo_url,
+        'coverUrl', s.cover_url, 'rating', s.rating,
+        'openTime', to_char(coalesce(s.open_time, '10:00'::time), 'HH24:MI'),
+        'closeTime', to_char(coalesce(s.close_time, '21:00'::time), 'HH24:MI'),
+        'slotMinutes', coalesce(s.slot_minutes, 30),
+        'paymentPolicy', coalesce(s.payment_policy, 'both'),
+        'onlinePayments', coalesce(s.online_payments, false),
+        'cancellationHours', coalesce(s.cancellation_hours, 2),
+        'active', coalesce(s.active, true)
+      ) from public.salons s where s.id = p_salon),
+    'services', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', v.id, 'name', v.name, 'nameHi', v.name_hi, 'price', v.price_inr,
+        'duration', coalesce(v.duration_minutes, 30), 'description', v.description,
+        'active', coalesce(v.active, true), 'sortOrder', coalesce(v.sort_order, 100)
+      ) order by coalesce(v.sort_order, 100), v.price_inr), '[]'::jsonb)
+      from public.services v where v.salon_id = p_salon and coalesce(v.active, true)),
+    'hours', (select coalesce(jsonb_agg(jsonb_build_object(
+        'weekday', h.weekday, 'openTime', to_char(h.open_time, 'HH24:MI'),
+        'closeTime', to_char(h.close_time, 'HH24:MI'), 'closed', h.closed) order by h.weekday), '[]'::jsonb)
+      from public.salon_hours h where h.salon_id = p_salon),
+    'holidays', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', x.id, 'date', x.holiday_date, 'reason', x.reason) order by x.holiday_date), '[]'::jsonb)
+      from public.salon_holidays x where x.salon_id = p_salon and x.holiday_date >= current_date)
+  );
+$$;
+
+-- Slot engine: open/close hours, weekday closure, holidays, slot grid, overlap.
+create or replace function public.sheelu_slots(p_salon uuid, p_date date, p_duration int)
+returns setof time language plpgsql stable security definer set search_path = public as $$
+declare s record; v_open time; v_close time; v_step int; v_dur int; v_closed boolean; v_slot time;
+begin
+  select * into s from public.salons where id = p_salon;
+  if s is null or not coalesce(s.active, true) then return; end if;
+  if exists (select 1 from public.salon_holidays x where x.salon_id = p_salon and x.holiday_date = p_date) then return; end if;
+
+  select coalesce(h.open_time, s.open_time, '10:00'::time),
+         coalesce(h.close_time, s.close_time, '21:00'::time),
+         coalesce(h.closed, false)
+    into v_open, v_close, v_closed
+    from (select 1) one
+    left join public.salon_hours h on h.salon_id = p_salon and h.weekday = extract(dow from p_date)::int;
+  if v_closed then return; end if;
+
+  v_step := greatest(coalesce(s.slot_minutes, 30), 5);
+  v_dur  := greatest(coalesce(p_duration, 30), 5);
+
+  for v_slot in select generate_series(p_date + v_open, p_date + v_close - make_interval(mins => v_dur), make_interval(mins => v_step))::time
+  loop
+    if p_date = current_date and v_slot <= localtime then continue; end if;
+    if p_date < current_date then continue; end if;
+    if exists (
+      select 1 from public.bookings b
+       where b.salon_id = p_salon
+         and b.appointment_date = p_date
+         and b.status in ('pending', 'accepted', 'confirmed', 'reschedule_requested')
+         and b.appointment_time < (v_slot + make_interval(mins => v_dur))
+         and (b.appointment_time + make_interval(mins => greatest(coalesce(b.total_duration, 30), 5))) > v_slot
+    ) then continue; end if;
+    return next v_slot;
+  end loop;
+end;
+$$;
+
+create or replace function public.sheelu_available_slots(p_salon uuid, p_date date, p_duration int)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(to_char(slot, 'HH24:MI') order by slot), '[]'::jsonb)
+    from public.sheelu_slots(p_salon, p_date, coalesce(p_duration, 30)) as slot;
+$$;
+
+-- 11. bookings ----------------------------------------------------------------
+
+create or replace function public.sheelu_booking_json(p_id uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', b.id, 'reference', b.reference, 'salonId', b.salon_id,
+    'salonName', (select s.name from public.salons s where s.id = b.salon_id),
+    'salonPhone', (select s.phone from public.salons s where s.id = b.salon_id),
+    'salonWhatsapp', (select s.whatsapp from public.salons s where s.id = b.salon_id),
+    'customerId', b.user_id, 'customerName', b.customer_name, 'customerPhone', b.customer_phone,
+    'serviceName', b.service_name, 'price', coalesce(b.total_price, b.price_inr, 0),
+    'duration', coalesce(b.total_duration, 30),
+    'date', b.appointment_date, 'time', to_char(b.appointment_time, 'HH24:MI'),
+    'notes', b.notes, 'status', b.status, 'ownerNote', b.owner_note,
+    'paymentMethod', coalesce(b.payment_method, 'cash'),
+    'paymentStatus', coalesce(b.payment_status, 'unpaid'),
+    'rescheduleDate', b.reschedule_date, 'rescheduleTime', to_char(b.reschedule_time, 'HH24:MI'),
+    'cancelReason', b.cancel_reason, 'assignedOwner', b.assigned_owner,
+    'createdAt', b.created_at, 'updatedAt', b.updated_at,
+    'items', coalesce((select jsonb_agg(jsonb_build_object(
+        'name', i.name, 'price', i.price, 'duration', i.duration_minutes) order by i.created_at)
+      from public.booking_items i where i.booking_id = b.id), '[]'::jsonb),
+    'payments', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', q.id, 'amount', q.amount, 'method', q.method, 'status', q.status,
+        'receiptNo', q.receipt_no, 'provider', q.provider,
+        'providerOrderId', q.provider_order_id, 'providerPaymentId', q.provider_payment_id,
+        'createdAt', q.created_at, 'paidAt', q.paid_at, 'refundAmount', q.refund_amount) order by q.created_at desc)
+      from public.payments q where q.booking_id = b.id), '[]'::jsonb)
+  )
+  from public.bookings b where b.id = p_id;
+$$;
+
+grant execute on function public.sheelu_booking_json(uuid) to authenticated;
+
+create or replace function public.sheelu_create_booking_v2(
+  p_salon uuid, p_service_ids uuid[], p_date date, p_time time,
+  p_name text, p_phone text, p_notes text default null, p_payment_method text default 'cash')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_uid uuid := auth.uid(); v_salon record; v_total numeric := 0; v_dur int := 0;
+  v_names text[] := '{}'; v_status text; v_method text; v_id uuid; v_ref text;
+begin
+  if v_uid is null then raise exception 'AUTH_REQUIRED' using errcode = '28000'; end if;
+  if coalesce(public.sheelu_my_role() = 'suspended', false) then raise exception 'ACCOUNT_SUSPENDED'; end if;
+  if (select status from public.profiles where id = v_uid) = 'suspended' then raise exception 'ACCOUNT_SUSPENDED'; end if;
+
+  select * into v_salon from public.salons where id = p_salon;
+  if v_salon is null then raise exception 'SALON_NOT_FOUND'; end if;
+  if not coalesce(v_salon.active, true) then raise exception 'SALON_INACTIVE'; end if;
+  if p_service_ids is null or array_length(p_service_ids, 1) is null then raise exception 'SERVICES_REQUIRED'; end if;
+
+  select coalesce(sum(v.price_inr), 0), coalesce(sum(greatest(coalesce(v.duration_minutes, 30), 5)), 0),
+         array_agg(v.name order by coalesce(v.sort_order, 100))
+    into v_total, v_dur, v_names
+    from public.services v
+   where v.salon_id = p_salon and v.id = any(p_service_ids) and coalesce(v.active, true);
+  if v_dur = 0 then raise exception 'SERVICES_REQUIRED'; end if;
+
+  if not exists (select 1 from public.sheelu_slots(p_salon, p_date, v_dur) t where t = p_time) then
+    raise exception 'SLOT_UNAVAILABLE';
+  end if;
+
+  v_method := lower(coalesce(p_payment_method, 'cash'));
+  if v_method not in ('cash', 'online') then v_method := 'cash'; end if;
+  if v_method = 'online' and not coalesce(v_salon.online_payments, false) then
+    raise exception 'ONLINE_PAYMENT_UNAVAILABLE';
+  end if;
+
+  v_status := case when coalesce(v_salon.auto_accept, false) then 'confirmed' else 'pending' end;
+  v_ref := 'SNH-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
+
+  insert into public.bookings (
+    salon_id, user_id, customer_name, customer_phone, service_name, price_inr,
+    appointment_date, appointment_time, notes, status, total_price, total_duration,
+    payment_method, payment_status, reference, updated_at
+  ) values (
+    p_salon, v_uid, coalesce(nullif(btrim(p_name), ''), 'Customer'), nullif(btrim(p_phone), ''),
+    array_to_string(v_names, ' + '), v_total, p_date, p_time, nullif(btrim(p_notes), ''), v_status,
+    v_total, v_dur, v_method, 'unpaid', v_ref, now()
+  ) returning id into v_id;
+
+  insert into public.booking_items (booking_id, service_id, name, price, duration_minutes)
+  select v_id, v.id, v.name, v.price_inr, greatest(coalesce(v.duration_minutes, 30), 5)
+    from public.services v
+   where v.salon_id = p_salon and v.id = any(p_service_ids) and coalesce(v.active, true);
+
+  insert into public.booking_messages (booking_id, salon_id, sender_id, sender_role, body)
+  values (v_id, p_salon, v_uid, 'customer', 'Booking request created');
+
+  perform public.sheelu_notify(o, v_id, p_salon, 'booking_created',
+    'New appointment request',
+    array_to_string(v_names, ' + ') || ' on ' || p_date || ' at ' || to_char(p_time, 'HH24:MI'),
+    'in_app')
+  from public.sheelu_salon_owner_ids(p_salon) as o;
+
+  perform public.sheelu_notify(v_uid, v_id, p_salon, 'booking_created',
+    case when v_status = 'confirmed' then 'Booking confirmed' else 'Booking request sent' end,
+    'Reference ' || v_ref || ' · ' || p_date || ' at ' || to_char(p_time, 'HH24:MI'), 'in_app');
+
+  perform public.sheelu_audit('booking.created', 'booking', v_id,
+    jsonb_build_object('salon', p_salon, 'total', v_total, 'duration', v_dur, 'status', v_status));
+
+  return public.sheelu_booking_json(v_id);
+end;
+$$;
+
+create or replace function public.sheelu_my_bookings()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(public.sheelu_booking_json(b.id) order by b.appointment_date desc, b.appointment_time desc), '[]'::jsonb)
+    from public.bookings b where b.user_id = auth.uid();
+$$;
+
+create or replace function public.sheelu_salon_bookings(p_salon uuid, p_from date default null, p_to date default null)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.sheelu_manages(p_salon) then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  return coalesce((
+    select jsonb_agg(public.sheelu_booking_json(b.id) order by b.appointment_date desc, b.appointment_time desc)
+      from public.bookings b
+     where b.salon_id = p_salon
+       and (p_from is null or b.appointment_date >= p_from)
+       and (p_to is null or b.appointment_date <= p_to)
+  ), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.sheelu_update_booking(
+  p_booking uuid, p_status text default null, p_note text default null,
+  p_date date default null, p_time time default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  b record; v_uid uuid := auth.uid(); v_status text; v_manages boolean;
+  v_owner boolean; v_label text;
+begin
+  if v_uid is null then raise exception 'AUTH_REQUIRED' using errcode = '28000'; end if;
+  select * into b from public.bookings where id = p_booking;
+  if b is null then raise exception 'BOOKING_NOT_FOUND'; end if;
+  v_manages := public.sheelu_manages(b.salon_id);
+  v_owner := v_manages;
+  if not v_manages and b.user_id <> v_uid then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+
+  v_status := lower(coalesce(nullif(btrim(p_status), ''), b.status));
+  if v_status not in ('pending','accepted','confirmed','rejected','reschedule_requested','cancelled','completed','no_show','customer_notified') then
+    raise exception 'INVALID_STATUS';
+  end if;
+  if not v_manages and v_status <> 'cancelled' then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  if v_status = 'cancelled' and not v_manages then
+    if b.status in ('completed','no_show','rejected') then raise exception 'CANNOT_CANCEL'; end if;
+  end if;
+
+  update public.bookings set
+    status = v_status,
+    owner_note = case when v_manages and p_note is not null then p_note else owner_note end,
+    cancel_reason = case when v_status = 'cancelled' and p_note is not null then p_note else cancel_reason end,
+    cancelled_by = case when v_status = 'cancelled' then (case when v_manages then 'owner' else 'customer' end) else cancelled_by end,
+    reschedule_date = case when v_status = 'reschedule_requested' then coalesce(p_date, reschedule_date) else reschedule_date end,
+    reschedule_time = case when v_status = 'reschedule_requested' then coalesce(p_time, reschedule_time) else reschedule_time end,
+    appointment_date = case when v_status = 'reschedule_requested' and p_date is not null then p_date else appointment_date end,
+    appointment_time = case when v_status = 'reschedule_requested' and p_time is not null then p_time else appointment_time end,
+    completed_at = case when v_status = 'completed' then now() else completed_at end,
+    assigned_owner = coalesce(assigned_owner, (select s.owner_id from public.salons s where s.id = b.salon_id)),
+    updated_at = now()
+  where id = p_booking;
+
+  v_label := replace(v_status, '_', ' ');
+  perform public.sheelu_notify(
+    case when v_manages then b.user_id else (select s.owner_id from public.salons s where s.id = b.salon_id) end,
+    p_booking, b.salon_id, 'booking_' || v_status,
+    'Booking ' || v_label, coalesce(p_note, 'Reference ' || coalesce(b.reference, '')), 'in_app');
+
+  insert into public.booking_messages (booking_id, salon_id, sender_id, sender_role, body)
+  values (p_booking, b.salon_id, v_uid, case when v_manages then 'owner' else 'customer' end,
+          'Status set to ' || v_label || coalesce(' · ' || nullif(btrim(coalesce(p_note, '')), ''), ''));
+
+  perform public.sheelu_audit('booking.status', 'booking', p_booking,
+    jsonb_build_object('from', b.status, 'to', v_status, 'note', p_note));
+
+  return public.sheelu_booking_json(p_booking);
+end;
+$$;
+
+-- 12. payments ----------------------------------------------------------------
+
+create or replace function public.sheelu_mark_cash_paid(p_booking uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare b record; v_uid uuid := auth.uid(); v_pay uuid; v_receipt text;
+begin
+  select * into b from public.bookings where id = p_booking;
+  if b is null then raise exception 'BOOKING_NOT_FOUND'; end if;
+  if not public.sheelu_manages(b.salon_id) then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  if coalesce(b.payment_status, 'unpaid') = 'paid' then return public.sheelu_booking_json(p_booking); end if;
+  v_receipt := 'RCPT-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 10));
+
+  insert into public.payments (booking_id, salon_id, customer_id, amount, method, status, receipt_no, collected_by, paid_at, notes)
+  values (p_booking, b.salon_id, b.user_id, coalesce(b.total_price, b.price_inr, 0), 'cash', 'paid', v_receipt, v_uid, now(), 'Cash collected at salon')
+  returning id into v_pay;
+
+  update public.bookings set payment_status = 'paid', updated_at = now() where id = p_booking;
+
+  perform public.sheelu_notify(b.user_id, p_booking, b.salon_id, 'payment_received',
+    'Payment received', 'Cash payment of Rs ' || coalesce(b.total_price, b.price_inr, 0) || ' recorded. Receipt ' || v_receipt, 'in_app');
+  perform public.sheelu_audit('payment.cash', 'payment', v_pay, jsonb_build_object('booking', p_booking, 'receipt', v_receipt));
+  return public.sheelu_booking_json(p_booking);
+end;
+$$;
+
+create or replace function public.sheelu_confirm_payment(
+  p_payment uuid, p_provider_payment_id text default null,
+  p_provider text default null, p_amount numeric default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare q record; v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+begin
+  if v_role not in ('service_role', 'supabase_admin') and not public.sheelu_is_super() then
+    raise exception 'FORBIDDEN' using errcode = '42501';
+  end if;
+  select * into q from public.payments where id = p_payment;
+  if q is null then raise exception 'PAYMENT_NOT_FOUND'; end if;
+  update public.payments set status = 'paid', paid_at = now(),
+    provider_payment_id = coalesce(p_provider_payment_id, provider_payment_id),
+    provider = coalesce(p_provider, provider),
+    amount = coalesce(p_amount, amount)
+  where id = p_payment;
+  if q.booking_id is not null then
+    update public.bookings set payment_status = 'paid', updated_at = now() where id = q.booking_id;
+    perform public.sheelu_notify(q.customer_id, q.booking_id, q.salon_id, 'payment_received',
+      'Online payment successful', 'Amount Rs ' || coalesce(p_amount, q.amount) || ' received. Receipt ' || coalesce(q.receipt_no, ''), 'in_app');
+  end if;
+  insert into public.audit_log (actor_role, action, entity, entity_id, detail)
+  values ('system', 'payment.confirmed', 'payment', p_payment,
+          jsonb_build_object('provider', coalesce(p_provider, q.provider), 'providerPaymentId', p_provider_payment_id));
+  return jsonb_build_object('ok', true, 'paymentId', p_payment, 'status', 'paid');
+end;
+$$;
+
+create or replace function public.sheelu_refund_payment(p_payment uuid, p_amount numeric default null, p_reason text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare q record; v_amt numeric;
+begin
+  select * into q from public.payments where id = p_payment;
+  if q is null then raise exception 'PAYMENT_NOT_FOUND'; end if;
+  if not (public.sheelu_manages(q.salon_id) or public.sheelu_is_super()) then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  v_amt := coalesce(p_amount, q.amount);
+  update public.payments set status = 'refunded', refund_amount = v_amt, refunded_at = now(),
+    notes = coalesce(nullif(btrim(coalesce(p_reason, '')), ''), notes) where id = p_payment;
+  if q.booking_id is not null then
+    update public.bookings set payment_status = 'refunded', updated_at = now() where id = q.booking_id;
+  end if;
+  perform public.sheelu_notify(q.customer_id, q.booking_id, q.salon_id, 'payment_refunded',
+    'Refund recorded', 'Rs ' || v_amt || ' refunded. ' || coalesce(p_reason, ''), 'in_app');
+  perform public.sheelu_audit('payment.refund', 'payment', p_payment, jsonb_build_object('amount', v_amt, 'reason', p_reason));
+  return jsonb_build_object('ok', true, 'paymentId', p_payment, 'status', 'refunded', 'amount', v_amt);
+end;
+$$;
+
+create or replace function public.sheelu_my_payments()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', q.id, 'bookingId', q.booking_id, 'amount', q.amount, 'method', q.method,
+      'status', q.status, 'receiptNo', q.receipt_no, 'provider', q.provider,
+      'createdAt', q.created_at, 'paidAt', q.paid_at, 'refundAmount', q.refund_amount,
+      'salonName', (select s.name from public.salons s where s.id = q.salon_id),
+      'reference', (select b.reference from public.bookings b where b.id = q.booking_id)
+    ) order by q.created_at desc), '[]'::jsonb)
+  from public.payments q where q.customer_id = auth.uid();
+$$;
+
+create or replace function public.sheelu_salon_payments(p_salon uuid)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.sheelu_manages(p_salon) then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'id', q.id, 'bookingId', q.booking_id, 'amount', q.amount, 'method', q.method,
+      'status', q.status, 'receiptNo', q.receipt_no, 'provider', q.provider,
+      'providerOrderId', q.provider_order_id, 'providerPaymentId', q.provider_payment_id,
+      'createdAt', q.created_at, 'paidAt', q.paid_at, 'refundAmount', q.refund_amount,
+      'customerName', (select b.customer_name from public.bookings b where b.id = q.booking_id),
+      'reference', (select b.reference from public.bookings b where b.id = q.booking_id)
+    ) order by q.created_at desc)
+    from public.payments q where q.salon_id = p_salon), '[]'::jsonb);
+end;
+$$;
+
+-- 13. notifications & messaging -----------------------------------------------
+
+create or replace function public.sheelu_my_notifications()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', n.id, 'kind', n.kind, 'channel', n.channel, 'title', n.title, 'body', n.body,
+      'status', n.status, 'deliveryStatus', n.delivery_status, 'bookingId', n.booking_id,
+      'createdAt', n.created_at, 'readAt', n.read_at) order by n.created_at desc), '[]'::jsonb)
+  from public.notifications n where n.user_id = auth.uid();
+$$;
+
+create or replace function public.sheelu_mark_notifications_read(p_id uuid default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  update public.notifications set status = 'read', read_at = now()
+   where user_id = auth.uid() and read_at is null and (p_id is null or id = p_id);
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+create or replace function public.sheelu_booking_messages(p_booking uuid)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare b record;
+begin
+  select * into b from public.bookings where id = p_booking;
+  if b is null then raise exception 'BOOKING_NOT_FOUND'; end if;
+  if b.user_id <> auth.uid() and not public.sheelu_manages(b.salon_id) and not public.sheelu_is_super() then
+    raise exception 'FORBIDDEN' using errcode = '42501';
+  end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'id', m.id, 'senderRole', m.sender_role, 'body', m.body, 'channel', m.channel,
+      'deliveryStatus', m.delivery_status, 'createdAt', m.created_at) order by m.created_at)
+    from public.booking_messages m where m.booking_id = p_booking), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.sheelu_send_booking_message(p_booking uuid, p_body text, p_channel text default 'in_app')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare b record; v_uid uuid := auth.uid(); v_role text; v_id uuid;
+begin
+  if v_uid is null then raise exception 'AUTH_REQUIRED' using errcode = '28000'; end if;
+  if coalesce(btrim(p_body), '') = '' then raise exception 'MESSAGE_REQUIRED'; end if;
+  select * into b from public.bookings where id = p_booking;
+  if b is null then raise exception 'BOOKING_NOT_FOUND'; end if;
+  if b.user_id = v_uid then v_role := 'customer';
+  elsif public.sheelu_manages(b.salon_id) then v_role := 'owner';
+  else raise exception 'FORBIDDEN' using errcode = '42501';
+  end if;
+
+  insert into public.booking_messages (booking_id, salon_id, sender_id, sender_role, body, channel, delivery_status)
+  values (p_booking, b.salon_id, v_uid, v_role, btrim(p_body), coalesce(p_channel, 'in_app'),
+          case when coalesce(p_channel, 'in_app') = 'in_app' then 'delivered' else 'not_configured' end)
+  returning id into v_id;
+
+  perform public.sheelu_notify(
+    case when v_role = 'owner' then b.user_id else (select s.owner_id from public.salons s where s.id = b.salon_id) end,
+    p_booking, b.salon_id, 'message', 'New appointment message', left(btrim(p_body), 140), 'in_app');
+
+  return jsonb_build_object('ok', true, 'id', v_id, 'deliveryStatus',
+    case when coalesce(p_channel, 'in_app') = 'in_app' then 'delivered' else 'not_configured' end);
+end;
+$$;
+
+-- 14. error monitoring & support ----------------------------------------------
+
+create or replace function public.sheelu_log_error(
+  p_category text, p_message text, p_detail jsonb default null,
+  p_path text default null, p_source text default 'app')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_id uuid;
+begin
+  insert into public.error_events (category, message, detail, account_id, path, source)
+  values (coalesce(nullif(btrim(p_category), ''), 'other'), left(coalesce(p_message, 'Unknown error'), 2000),
+          p_detail, auth.uid(), left(p_path, 300), coalesce(p_source, 'app'))
+  returning id into v_id;
+  return jsonb_build_object('ok', true, 'id', v_id);
+end;
+$$;
+
+grant execute on function public.sheelu_log_error(text, text, jsonb, text, text) to anon, authenticated;
+
+create or replace function public.sheelu_list_errors(p_status text default null)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.sheelu_is_super() then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'id', e.id, 'category', e.category, 'message', e.message, 'detail', e.detail,
+      'accountId', e.account_id, 'bookingId', e.booking_id, 'path', e.path,
+      'source', e.source, 'status', e.status, 'resolutionNotes', e.resolution_notes,
+      'createdAt', e.created_at, 'resolvedAt', e.resolved_at) order by e.created_at desc)
+    from public.error_events e
+    where p_status is null or e.status = p_status), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.sheelu_resolve_error(p_id uuid, p_status text default 'resolved', p_notes text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  if not public.sheelu_is_super() then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  if coalesce(p_status, '') not in ('open', 'investigating', 'resolved', 'closed') then raise exception 'INVALID_STATUS'; end if;
+  update public.error_events set status = p_status, resolution_notes = p_notes,
+    resolved_at = case when p_status in ('resolved', 'closed') then now() else null end
+   where id = p_id;
+  perform public.sheelu_audit('error.' || p_status, 'error_event', p_id, jsonb_build_object('notes', p_notes));
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+create or replace function public.sheelu_create_ticket(
+  p_category text, p_subject text, p_message text,
+  p_booking uuid default null, p_salon uuid default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_id uuid; v_uid uuid := auth.uid();
+begin
+  if v_uid is null then raise exception 'AUTH_REQUIRED' using errcode = '28000'; end if;
+  if coalesce(btrim(p_subject), '') = '' or coalesce(btrim(p_message), '') = '' then raise exception 'FIELDS_REQUIRED'; end if;
+  insert into public.support_tickets (user_id, salon_id, booking_id, category, subject, message)
+  values (v_uid, p_salon, p_booking, coalesce(nullif(btrim(p_category), ''), 'other'), btrim(p_subject), btrim(p_message))
+  returning id into v_id;
+  perform public.sheelu_notify(v_uid, p_booking, p_salon, 'ticket_created', 'Support request received', btrim(p_subject), 'in_app');
+  return jsonb_build_object('ok', true, 'id', v_id);
+end;
+$$;
+
+create or replace function public.sheelu_my_tickets()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', t.id, 'category', t.category, 'subject', t.subject, 'message', t.message,
+      'status', t.status, 'priority', t.priority, 'resolutionNotes', t.resolution_notes,
+      'createdAt', t.created_at, 'updatedAt', t.updated_at,
+      'salonName', (select s.name from public.salons s where s.id = t.salon_id)) order by t.created_at desc), '[]'::jsonb)
+  from public.support_tickets t where t.user_id = auth.uid();
+$$;
+
+create or replace function public.sheelu_list_tickets(p_status text default null)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_uid uuid := auth.uid(); v_super boolean := public.sheelu_is_super();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'id', t.id, 'category', t.category, 'subject', t.subject, 'message', t.message,
+      'status', t.status, 'priority', t.priority, 'resolutionNotes', t.resolution_notes,
+      'createdAt', t.created_at, 'updatedAt', t.updated_at,
+      'userEmail', (select p.email from public.profiles p where p.id = t.user_id),
+      'userName', (select p.full_name from public.profiles p where p.id = t.user_id),
+      'salonName', (select s.name from public.salons s where s.id = t.salon_id)) order by t.created_at desc)
+    from public.support_tickets t
+    where (v_super or public.sheelu_manages(t.salon_id))
+      and (p_status is null or t.status = p_status)), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.sheelu_update_ticket(
+  p_id uuid, p_status text default null, p_notes text default null, p_priority text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare t record;
+begin
+  select * into t from public.support_tickets where id = p_id;
+  if t is null then raise exception 'TICKET_NOT_FOUND'; end if;
+  if not (public.sheelu_is_super() or public.sheelu_manages(t.salon_id)) then raise exception 'FORBIDDEN' using errcode = '42501'; end if;
+  if p_status is not null and p_status not in ('open', 'investigating', 'resolved', 'closed') then raise exception 'INVALID_STATUS'; end if;
+  update public.support_tickets set
+    status = coalesce(p_status, status),
+    resolution_notes = coalesce(p_notes, resolution_notes),
+    priority = coalesce(p_priority, priority),
+    assigned_to = coalesce(assigned_to, auth.uid()),
+    updated_at = now(),
+    resolved_at = case when coalesce(p_status, status) in ('resolved', 'closed') then now() else resolved_at end
+  where id = p_id;
+  perform public.sheelu_notify(t.user_id, t.booking_id, t.salon_id, 'ticket_update',
+    'Support update', 'Ticket "' || t.subject || '" is now ' || coalesce(p_status, t.status), 'in_app');
+  perform public.sheelu_audit('ticket.update', 'support_ticket', p_id, jsonb_build_object('status', p_status, 'notes', p_notes));
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
