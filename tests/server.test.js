@@ -59,6 +59,37 @@ test('the config endpoint returns JSON and never leaks secrets', async () => {
   }
 });
 
+test('the migration endpoint serves the exact schema.sql so the owner can run it manually', async () => {
+  const app = createApp({ SUPABASE_URL: '', SUPABASE_ANON_KEY: '' });
+  const server = app.listen(0, '0.0.0.0');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const { port } = server.address();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/migration/sql`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/plain/);
+    const sql = await res.text();
+    const file = readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8');
+    // Byte-identical to the repository file: the copy on the setup page can
+    // never drift from what is versioned.
+    assert.equal(sql, file);
+    assert.ok(sql.includes('create or replace function public.sheelu_create_booking'));
+    assert.equal(/service_role|SERVICE_ROLE_KEY/.test(sql), false, 'the migration must not carry secrets');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('the public config exposes the project reference but no secrets', () => {
+  const config = buildPublicConfig({
+    SUPABASE_URL: 'https://wdvjjdmrviekwlyawncf.supabase.co',
+    SUPABASE_ANON_KEY: 'public-anon-key',
+  });
+  assert.equal(config.supabaseProjectRef, 'wdvjjdmrviekwlyawncf');
+  assert.equal(JSON.stringify(config).includes('public-anon-key'), true);
+  assert.equal(JSON.stringify(config).includes('service_role'), false);
+});
+
 test('Supabase auth errors map to translatable keys', () => {
   assert.equal(authErrorKey({ message: 'Invalid login credentials' }), 'auth.err.credentials');
   assert.equal(authErrorKey({ message: 'Email not confirmed' }), 'auth.err.notConfirmed');
