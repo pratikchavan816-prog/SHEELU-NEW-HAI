@@ -494,3 +494,82 @@ on conflict (id) do nothing;
 -- Optional, to mark an existing account as admin without the salon row:
 --   update public.profiles set role = 'admin' where lower(email) = 'owner@example.com';
 -- ---------------------------------------------------------------------------
+
+-- ---------------------------------------------------------------------------
+-- 10. Menu normalisation for the live salon (idempotent)
+--
+-- The connected project already had slotkaro service rows ("Men Haircut",
+-- "Beard Cutting", "Facial", "Women Haircut"). The SHEELU NEW HAIR price list is
+-- the six services below, so this block aligns those existing rows:
+--   * a row already named like the SHEELU service gets the SHEELU price
+--   * a legacy near-duplicate is renamed to the SHEELU name
+--   * a missing SHEELU service is inserted
+--   * any other row is deactivated (active = false)
+-- No row is deleted, so bookings that already point at a service keep their
+-- reference. The website only offers the six published services, so this block
+-- keeps the database itself consistent with the site.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  v_salon uuid := (select s.id from public.sheelu_salon() s);
+begin
+  if v_salon is null then
+    return;
+  end if;
+
+  -- 10a. rows already carrying the SHEELU name keep it, get the SHEELU price
+  update public.services sv
+     set price = c.price, active = true
+    from (values
+      ('men''s haircut', 60::numeric),
+      ('beard trim',     30::numeric),
+      ('men''s facial',  90::numeric),
+      ('hair spa',       90::numeric),
+      ('head massage',   50::numeric),
+      ('extra services', 20::numeric)
+    ) as c(canon, price)
+   where sv.salon_id = v_salon
+     and lower(btrim(sv.name)) = c.canon;
+
+  -- 10b. rename a legacy near-duplicate only when the SHEELU row is absent
+  update public.services sv
+     set name = c.canon, price = c.price, active = true
+    from (values
+      ('men''s haircut', 'men haircut',   60::numeric),
+      ('beard trim',     'beard cutting', 30::numeric),
+      ('men''s facial',  'facial',        90::numeric)
+    ) as c(canon, legacy, price)
+   where sv.salon_id = v_salon
+     and lower(btrim(sv.name)) = c.legacy
+     and not exists (
+       select 1 from public.services x
+        where x.salon_id = v_salon and lower(btrim(x.name)) = c.canon
+     );
+
+  -- 10c. insert any SHEELU service that is still missing
+  insert into public.services (salon_id, name, price, active)
+  select v_salon, c.canon, c.price, true
+    from (values
+      ('Men''s Haircut', 60::numeric),
+      ('Beard Trim',     30::numeric),
+      ('Men''s Facial',  90::numeric),
+      ('Hair Spa',       90::numeric),
+      ('Head Massage',   50::numeric),
+      ('Extra Services', 20::numeric)
+    ) as c(canon, price)
+   where not exists (
+     select 1 from public.services x
+      where x.salon_id = v_salon and lower(btrim(x.name)) = lower(c.canon)
+   );
+
+  -- 10d. anything outside the SHEELU price list stays stored but is not offered
+  update public.services
+     set active = false
+   where salon_id = v_salon
+     and coalesce(active, true)
+     and lower(btrim(name)) not in (
+       'men''s haircut', 'beard trim', 'men''s facial',
+       'hair spa', 'head massage', 'extra services'
+     );
+end;
+$$;
