@@ -23,7 +23,10 @@ export default function Booking() {
   const { supabase, configured, user, profile, salon, services, salonWhatsApp } = useApp();
   const [searchParams] = useSearchParams();
 
-  const bookable = useMemo(() => services.filter((service) => service.inDb && service.active), [services]);
+  const bookable = useMemo(
+    () => services.filter((service) => service.published !== false && service.inDb && service.active),
+    [services]
+  );
 
   const [slug, setSlug] = useState(searchParams.get('service') || '');
   const [date, setDate] = useState(todayISO());
