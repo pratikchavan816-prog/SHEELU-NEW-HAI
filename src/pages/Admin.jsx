@@ -239,7 +239,7 @@ export default function Admin() {
         <p className="lead">{t('common.loading')}</p>
         {schemaMissing && (
           <p className="help">
-            <Link to="/setup/database">{t('setup.nav')}</Link>
+            <Link to="/setup/database">{t('nav.setup')}</Link>
           </p>
         )}
         <div className="btn-row mt-2">
