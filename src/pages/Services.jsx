@@ -1,47 +1,14 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../i18n.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import {
-  FALLBACK_SERVICES,
-  formatINR,
-  serviceName,
-  serviceDescription,
-} from '../lib/salon.js';
+import { formatINR, serviceName, serviceDescription } from '../lib/salon.js';
 
 export default function Services() {
   const { t, lang } = useI18n();
-  const { supabase, configured } = useApp();
-  const [services, setServices] = useState(FALLBACK_SERVICES);
-  const [source, setSource] = useState(configured ? 'loading' : 'fallback');
-
-  // Read the live price list from Supabase when it is connected.
-  useEffect(() => {
-    if (!supabase) {
-      setServices(FALLBACK_SERVICES);
-      setSource('fallback');
-      return;
-    }
-    let active = true;
-    supabase
-      .from('services')
-      .select('id, slug, name_en, name_hi, description_en, description_hi, price_inr, duration_minutes, sort_order, active')
-      .eq('active', true)
-      .order('sort_order', { ascending: true })
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error || !data || data.length === 0) {
-          setServices(FALLBACK_SERVICES);
-          setSource('fallback');
-          return;
-        }
-        setServices(data);
-        setSource('database');
-      });
-    return () => {
-      active = false;
-    };
-  }, [supabase]);
+  // Live price list from public.services, merged with the salon's published
+  // catalogue by AppContext. Prices shown here are the database prices.
+  const { services } = useApp();
+  const source = services.some((service) => service.inDb) ? 'database' : 'fallback';
 
   return (
     <div className="container section">
