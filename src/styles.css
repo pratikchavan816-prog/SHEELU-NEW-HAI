@@ -2035,3 +2035,82 @@ p {
     scroll-behavior: auto !important;
   }
 }
+
+/* ==========================================================================
+   PLATFORM SCREENS (roles, dashboards, booking wizard, PWA)
+   Extends the existing black / navy / gold system — no palette changes.
+   ========================================================================== */
+
+.tab-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--gold, #d4af37);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.steps-list {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  color: var(--muted, #a9b2c4);
+  line-height: 1.7;
+  font-size: 0.94rem;
+}
+
+.steps-list li { margin-bottom: 8px; }
+.steps-list li::marker { color: var(--gold, #d4af37); font-weight: 700; }
+
+.qr-image {
+  display: block;
+  margin: 0 auto 14px;
+  padding: 10px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  max-width: 100%;
+  height: auto;
+}
+
+/* Full booking status set — same chip shape, distinct readable accents. */
+.status-accepted,
+.status-confirmed,
+.status-completed,
+.status-paid { border-color: rgba(74, 222, 128, 0.45); color: #7ee2a8; background: rgba(34, 197, 94, 0.12); }
+
+.status-pending,
+.status-reschedule_requested,
+.status-cash_pending { border-color: rgba(212, 175, 55, 0.5); color: #e8c766; background: rgba(212, 175, 55, 0.12); }
+
+.status-rejected,
+.status-cancelled,
+.status-no_show,
+.status-failed,
+.status-refunded { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; background: rgba(239, 68, 68, 0.12); }
+
+/* Dashboard tables stay usable on phones without breaking the card layout. */
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table { min-width: 100%; }
+.table td, .table th { white-space: nowrap; }
+.table td.wrap, .table th.wrap { white-space: normal; min-width: 180px; }
+
+/* Long bilingual labels must not overflow their chips/buttons. */
+.status-chip, .chip, .badge-soft, .badge-gold { white-space: normal; text-align: left; }
+
+.panel h3.mt-0, .panel h4.mt-0 { margin-top: 0; }
+
+/* Compact action rows inside dashboards. */
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row-actions .btn { flex: 0 1 auto; }
+
+@media (max-width: 640px) {
+  .info-grid { grid-template-columns: 1fr; }
+  .form-grid { grid-template-columns: 1fr; }
+  .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btn-row .btn, .row-actions .btn { flex: 1 1 100%; justify-content: center; }
+  .steps-list { font-size: 0.9rem; }
+}
