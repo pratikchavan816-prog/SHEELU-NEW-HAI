@@ -76,7 +76,10 @@ test('schema.sql defines real tables, RLS and the three booking statuses', () =>
       schema.includes(`create table if not exists public.${table}`),
       `schema is missing table ${table}`
     );
-    assert.ok(schema.includes(`alter table public.${table} enable row level security`), `RLS missing on ${table}`);
+    assert.ok(
+      new RegExp(`alter table public\\.${table}\\s+enable row level security`).test(schema),
+      `RLS missing on ${table}`
+    );
   }
   assert.ok(schema.includes("check (status in ('pending', 'confirmed', 'cancelled'))"));
   assert.ok(schema.includes('create or replace function public.booked_slots'));

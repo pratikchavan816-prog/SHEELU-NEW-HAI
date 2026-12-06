@@ -166,7 +166,13 @@ export function serviceDescription(service, lang = 'en') {
 }
 
 export function statusKey(status) {
-  return status === 'confirmed' ? 'status.confirmed' : status === 'cancelled' ? 'status.cancelled' : 'status.pending';
+  const value = String(status || '').toLowerCase();
+  return value === 'confirmed' || value === 'cancelled' ? value : 'pending';
+}
+
+/** Translation key for a booking status label. */
+export function statusLabelKey(status) {
+  return `status.${statusKey(status)}`;
 }
 
 /** Message body sent to the salon (or to a customer from the admin dashboard). */
@@ -180,7 +186,7 @@ export function buildBookingMessage({ t, lang, booking, salonName = SALON.name }
     `${t('wa.time')}: ${formatTime(booking.appointment_time, lang)}`,
     `${t('wa.price')}: ${formatINR(booking.price_inr)}`,
   ];
-  if (booking.status) lines.push(`${t('wa.status')}: ${t(statusKey(booking.status))}`);
+  if (booking.status) lines.push(`${t('wa.status')}: ${t(statusLabelKey(booking.status))}`);
   if (booking.id) lines.push(`${t('wa.reference')}: ${String(booking.id).slice(0, 8).toUpperCase()}`);
   if (booking.notes) lines.push(`${t('wa.notes')}: ${booking.notes}`);
   return lines.join('\n');

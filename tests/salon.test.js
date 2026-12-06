@@ -16,6 +16,7 @@ const {
   normalizePhone,
   whatsappLink,
   statusKey,
+  statusLabelKey,
   shortRef,
   buildBookingMessage,
   formatDate,
@@ -119,6 +120,10 @@ test('booking statuses are limited to pending, confirmed and cancelled', () => {
   assert.equal(statusKey('Confirmed'), 'confirmed');
   assert.equal(statusKey('cancelled'), 'cancelled');
   assert.equal(statusKey('something-else'), 'pending');
+  assert.equal(statusKey(null), 'pending');
+  // Label keys are separate so the raw status is what gets written to the database.
+  assert.equal(statusLabelKey('confirmed'), 'status.confirmed');
+  assert.equal(statusLabelKey('weird'), 'status.pending');
 });
 
 test('date and time formatting is stable for both languages', () => {

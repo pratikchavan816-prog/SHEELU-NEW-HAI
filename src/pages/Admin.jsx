@@ -11,6 +11,7 @@ import {
   normalizePhone,
   shortRef,
   statusKey,
+  statusLabelKey,
   whatsappLink,
 } from '../lib/salon.js';
 import { WhatsAppIcon, CheckIcon, CloseIcon, ClockIcon, UsersIcon } from '../components/Icons.jsx';
@@ -240,7 +241,7 @@ export default function Admin() {
                       <td data-label={t('admin.col.price')}>{formatINR(item.price_inr)}</td>
                       <td data-label={t('admin.col.status')}>
                         <span className={`status-chip status-${statusKey(item.status)}`}>
-                          {t(`status.${statusKey(item.status)}`)}
+                          {t(statusLabelKey(item.status))}
                         </span>
                       </td>
                       <td data-label={t('admin.col.actions')}>
@@ -286,7 +287,7 @@ export default function Admin() {
                   <div className="booking-card-head">
                     <strong>{item.customer_name}</strong>
                     <span className={`status-chip status-${statusKey(item.status)}`}>
-                      {t(`status.${statusKey(item.status)}`)}
+                      {t(statusLabelKey(item.status))}
                     </span>
                   </div>
                   <p className="booking-meta">
