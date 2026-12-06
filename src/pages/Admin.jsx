@@ -19,7 +19,7 @@ const STATUSES = ['pending', 'confirmed', 'cancelled'];
 
 export default function Admin() {
   const { t, lang } = useI18n();
-  const { supabase, user, salonWhatsApp, refreshSalonSettings, config } = useApp();
+  const { supabase, user, salonWhatsApp, reloadSalonSettings, saveSalonSetting } = useApp();
 
   const [appointments, setAppointments] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -98,15 +98,13 @@ export default function Admin() {
       return;
     }
     setWaSaving(true);
-    const { error } = await supabase
-      .from('settings')
-      .upsert({ key: 'salon_whatsapp', value: digits, updated_at: new Date().toISOString() });
+    const { error } = await saveSalonSetting('whatsapp_number', digits);
     setWaSaving(false);
     if (error) {
       setWaError(error.message);
       return;
     }
-    await refreshSalonSettings();
+    await reloadSalonSettings();
     setWaSaved(true);
   }
 
@@ -446,12 +444,6 @@ export default function Admin() {
               {logins.length === 0 && <span className="help">{t('admin.noLogins')}</span>}
             </div>
           </div>
-
-          {config?.hasServiceRole === false && (
-            <p className="help" style={{ marginTop: 12 }}>
-              {t('admin.serviceRoleHint')}
-            </p>
-          )}
 
           <div className="icon-row" style={{ marginTop: 16 }}>
             <span className="pill">

@@ -17,7 +17,7 @@ import { WhatsAppIcon, ScissorsIcon } from '../components/Icons.jsx';
 
 export default function Account() {
   const { t, lang } = useI18n();
-  const { supabase, user, profile, refreshProfile, salonWhatsApp } = useApp();
+  const { supabase, user, profile, reloadProfile, salonWhatsApp } = useApp();
 
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -75,7 +75,7 @@ export default function Account() {
       setProfileError(error.message);
       return;
     }
-    await refreshProfile();
+    await reloadProfile();
     setSaved(true);
   }
 
