@@ -1,356 +1,462 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useI18n } from '../i18n.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import ConfigRequired from '../components/ConfigRequired.jsx';
-import { CheckIcon, WhatsAppIcon, ScissorsIcon } from '../components/Icons.jsx';
 import {
-  TIME_SLOTS,
-  buildBookingMessage,
-  formatDate,
-  formatINR,
-  formatTime,
-  maxBookingISO,
-  serviceName,
-  shortRef,
-  todayISO,
-  whatsappLink,
-} from '../lib/salon.js';
-import { bookingView, createBooking, fetchBookedSlots } from '../lib/api.js';
+  availableSlots,
+  createBooking,
+  listSalons,
+  salonDetail,
+  friendlyError,
+} from '../lib/platform.js';
+import { useBi, inr, fmtTime, fmtDate, todayISO, addDaysISO, Loading, Notice, Empty } from '../components/ui.jsx';
 
 export default function Booking() {
-  const { t, lang } = useI18n();
-  const { supabase, configured, user, profile, salon, services, salonWhatsApp } = useApp();
-  const [searchParams] = useSearchParams();
+  const bi = useBi();
+  const { supabase, user, profile, configured } = useApp();
+  const [params] = useSearchParams();
+  const salonId = params.get('salon');
 
-  const bookable = useMemo(
-    () => services.filter((service) => service.published !== false && service.inDb && service.active),
-    [services]
-  );
-
-  const [slug, setSlug] = useState(searchParams.get('service') || '');
+  const [salons, setSalons] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [selected, setSelected] = useState([]);
   const [date, setDate] = useState(todayISO());
   const [time, setTime] = useState('');
-  const [notes, setNotes] = useState('');
-  const [taken, setTaken] = useState([]);
+  const [slots, setSlots] = useState([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [notes, setNotes] = useState('');
+  const [method, setMethod] = useState('cash');
   const [error, setError] = useState('');
-  const [created, setCreated] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
 
-  const minDate = todayISO();
-  const maxDate = maxBookingISO(60);
+  /* ------------------------------------------------------------ salons */
+  useEffect(() => {
+    if (!supabase) return;
+    let alive = true;
+    listSalons(supabase)
+      .then((rows) => alive && setSalons(Array.isArray(rows) ? rows : []))
+      .catch((err) => alive && setError(friendlyError(err)));
+    return () => {
+      alive = false;
+    };
+  }, [supabase]);
 
-  const service = useMemo(() => {
-    if (!bookable.length) return null;
-    return bookable.find((item) => item.slug === slug) || bookable[0];
-  }, [bookable, slug]);
+  const activeSalonId = salonId || (salons && salons.length === 1 ? salons[0].id : null);
 
   useEffect(() => {
-    if (!slug && bookable.length) setSlug(bookable[0].slug);
-  }, [bookable, slug]);
+    if (!supabase || !activeSalonId) return;
+    let alive = true;
+    setDetail(null);
+    salonDetail(supabase, activeSalonId)
+      .then((d) => alive && setDetail(d))
+      .catch((err) => alive && setError(friendlyError(err)));
+    return () => {
+      alive = false;
+    };
+  }, [supabase, activeSalonId]);
 
-  /* Times already requested for the chosen date (public read, real data). */
+  useEffect(() => {
+    if (profile?.full_name) setName((current) => current || profile.full_name);
+    if (profile?.phone) setPhone((current) => current || profile.phone);
+  }, [profile]);
+
+  const services = detail?.services || [];
+  const salon = detail?.salon || null;
+
+  const chosen = useMemo(
+    () => services.filter((service) => selected.includes(service.id)),
+    [services, selected]
+  );
+  const total = chosen.reduce((sum, service) => sum + Number(service.price || 0), 0);
+  const duration = chosen.reduce((sum, service) => sum + Number(service.duration || 30), 0);
+
   const loadSlots = useCallback(async () => {
-    if (!supabase || !salon?.id || !date) {
-      setTaken([]);
-      return;
-    }
+    if (!supabase || !activeSalonId || !date) return;
     setSlotsLoading(true);
     try {
-      const slots = await fetchBookedSlots(supabase, salon.id, date);
-      setTaken(slots);
-    } catch {
-      setTaken([]);
+      const list = await availableSlots(supabase, activeSalonId, date, duration || 30);
+      setSlots(Array.isArray(list) ? list : []);
+      setTime((current) => (Array.isArray(list) && list.includes(current) ? current : ''));
+    } catch (err) {
+      setError(friendlyError(err));
     } finally {
       setSlotsLoading(false);
     }
-  }, [supabase, salon?.id, date]);
+  }, [supabase, activeSalonId, date, duration]);
 
   useEffect(() => {
     loadSlots();
   }, [loadSlots]);
 
+  const toggleService = (id) => {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((value) => value !== id) : [...current, id]
+    );
+  };
+
   async function handleSubmit(event) {
     event.preventDefault();
     setError('');
-
-    if (!service?.dbId || !date || !time) {
-      setError(t('book.errorRequired'));
+    if (!user) {
+      setError(bi('Please sign in to book.', 'बुक करने के लिए साइन इन करें।'));
       return;
     }
-    if (`${date}T${time}` < new Date().toISOString().slice(0, 16)) {
-      setError(t('book.errorSlot'));
+    if (!activeSalonId || chosen.length === 0) {
+      setError(bi('Select at least one service.', 'कम से कम एक सेवा चुनें।'));
       return;
     }
-
+    if (!time) {
+      setError(bi('Choose an available time slot.', 'उपलब्ध समय चुनें।'));
+      return;
+    }
     setSubmitting(true);
     try {
-      const row = await createBooking(supabase, {
-        serviceId: service.dbId,
+      const booking = await createBooking(supabase, {
+        salonId: activeSalonId,
+        serviceIds: chosen.map((service) => service.id),
         date,
-        time,
-        customerName: profile?.full_name || user?.user_metadata?.full_name || 'Customer',
-        phone: profile?.phone || user?.user_metadata?.phone || '',
-        notes,
+        time: `${time}:00`,
+        name: name.trim() || profile?.full_name || 'Customer',
+        phone: phone.trim(),
+        notes: notes.trim(),
+        paymentMethod: method,
       });
-
-      setCreated(bookingView(row, services));
-      setTime('');
+      setResult(booking);
+      setSelected([]);
       setNotes('');
+      setTime('');
       loadSlots();
     } catch (err) {
-      const code = String(err?.code || '');
-      if (code === '23505') setError(t('book.errorTaken'));
-      else if (code === '28000') setError(t('book.errorSession'));
-      else setError(t('book.errorGeneric'));
+      setError(friendlyError(err));
     } finally {
       setSubmitting(false);
     }
   }
 
-  /* ------------------------------------------------------------ guards */
   if (!configured) {
     return (
-      <div className="container section--tight">
-        <ConfigRequired />
+      <div className="container section">
+        <Notice tone="warn">
+          {bi('Database not configured yet.', 'डेटाबेस अभी कॉन्फ़िगर नहीं है।')}{' '}
+          <Link to="/setup">{bi('Open setup', 'सेटअप')}</Link>
+        </Notice>
       </div>
     );
   }
 
-  if (!user) {
-    const next = encodeURIComponent(`/book${slug ? `?service=${slug}` : ''}`);
-    return (
-      <div className="container section--tight">
-        <div className="auth-wrap">
-          <div className="auth-card card">
-            <div className="auth-head">
-              <span className="eyebrow">{t('nav.book')}</span>
-              <h1>{t('book.signInTitle')}</h1>
-              <p className="help">{t('book.signInBody')}</p>
-            </div>
-            <div className="btn-row">
-              <Link className="btn btn-gold" to={`/login?next=${next}`}>
-                {t('book.signInCta')}
-              </Link>
-              <Link className="btn btn-outline" to={`/register?next=${next}`}>
-                {t('nav.register')}
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
+  if (result) {
+    const waNumber = String(result.salonWhatsapp || '').replace(/\D/g, '');
+    const message = encodeURIComponent(
+      `Booking ${result.reference || ''} · ${result.serviceName} · ${result.date} ${fmtTime(result.time)}`
     );
-  }
-
-  /* ------------------------------------------------------------ success */
-  if (created) {
-    const message = buildBookingMessage({
-      t,
-      lang,
-      booking: created,
-      salonName: salon?.name || 'SHEELU NEW HAIR',
-    });
-    const waHref = whatsappLink(salonWhatsApp, message);
-
     return (
-      <div className="container section--tight">
-        <div className="success-card card">
-          <div className="success-icon">
-            <CheckIcon />
+      <div className="container section">
+        <div className="success-card">
+          <div className="success-icon" aria-hidden="true">
+            ✓
           </div>
-          <h1>{t('book.successTitle')}</h1>
-          <p className="lead">{t('book.successBody')}</p>
-
-          <div className="summary mt-2">
+          <h1>{bi('Appointment requested', 'अपॉइंटमेंट अनुरोध भेजा गया')}</h1>
+          <p className="lead">
+            {bi(
+              'Your request is saved and the salon owner has been notified in the app.',
+              'आपका अनुरोध सुरक्षित है और सैलून मालिक को ऐप में सूचित कर दिया गया है।'
+            )}
+          </p>
+          <div className="summary">
             <div className="summary-row">
-              <span>{t('book.service')}</span>
-              <strong>{lang === 'hi' ? created.service_name_hi : created.service_name}</strong>
+              <span>{bi('Reference', 'संदर्भ')}</span>
+              <strong className="ref-badge">{result.reference}</strong>
             </div>
             <div className="summary-row">
-              <span>{t('book.date')}</span>
-              <strong>{formatDate(created.appointment_date, lang)}</strong>
+              <span>{bi('Salon', 'सैलून')}</span>
+              <strong>{result.salonName}</strong>
             </div>
             <div className="summary-row">
-              <span>{t('book.time')}</span>
-              <strong>{formatTime(created.appointment_time, lang)}</strong>
+              <span>{bi('Services', 'सेवाएँ')}</span>
+              <strong>{result.serviceName}</strong>
             </div>
             <div className="summary-row">
-              <span>{t('book.reference')}</span>
-              <strong className="ref-badge">{shortRef(created.id)}</strong>
+              <span>{bi('When', 'कब')}</span>
+              <strong>
+                {fmtDate(result.date)} · {fmtTime(result.time)}
+              </strong>
             </div>
-            <div className="summary-row summary-total">
-              <span>{t('book.total')}</span>
-              <strong>{formatINR(created.price_inr)}</strong>
+            <div className="summary-row">
+              <span>{bi('Duration', 'अवधि')}</span>
+              <strong>{result.duration} {bi('min', 'मिनट')}</strong>
+            </div>
+            <div className="summary-total">
+              <span>{bi('Total', 'कुल')}</span>
+              <strong>{inr(result.price)}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{bi('Payment', 'भुगतान')}</span>
+              <strong>
+                {result.paymentMethod === 'online'
+                  ? bi('Online (pending)', 'ऑनलाइन (लंबित)')
+                  : bi('Cash at salon', 'सैलून में नकद')}
+              </strong>
             </div>
           </div>
 
-          {waHref ? (
-            <a className="btn btn-wa mt-2" href={waHref} target="_blank" rel="noopener noreferrer">
-              <WhatsAppIcon style={{ width: 18, height: 18 }} />
-              {t('book.successWhatsApp')}
-            </a>
-          ) : (
-            <p className="notice notice-warn mt-2">{t('book.successNoWhatsApp')}</p>
-          )}
+          <p className="muted">
+            {bi(
+              'Automatic WhatsApp messages are only sent after the salon connects the WhatsApp Business API. Until then this app shows every status change in your account, and the button below opens WhatsApp with the booking details filled in.',
+              'सैलून द्वारा WhatsApp Business API जोड़े जाने तक स्वचालित संदेश नहीं भेजे जाते। तब तक हर स्थिति बदलाव आपके खाते में दिखेगा और नीचे का बटन विवरण सहित WhatsApp खोलता है।'
+            )}
+          </p>
 
-          <div className="btn-row mt-2">
-            <button type="button" className="btn btn-outline" onClick={() => setCreated(null)}>
-              {t('book.successNew')}
-            </button>
+          <div className="btn-row">
             <Link className="btn btn-gold" to="/account">
-              {t('book.successAccount')}
+              {bi('View my bookings', 'मेरी बुकिंग देखें')}
             </Link>
+            {waNumber ? (
+              <a
+                className="btn btn-wa"
+                href={`https://wa.me/${waNumber}?text=${message}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {bi('Send on WhatsApp', 'WhatsApp पर भेजें')}
+              </a>
+            ) : null}
+            <button type="button" className="btn btn-outline" onClick={() => setResult(null)}>
+              {bi('Book another', 'और बुक करें')}
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  /* -------------------------------------------------------------- form */
   return (
-    <div className="container section section--tight">
-      <div className="page-head">
-        <span className="eyebrow">{t('nav.book')}</span>
-        <h1>{t('book.title')}</h1>
-        <p className="lead">{t('book.lead')}</p>
-      </div>
+    <div className="container section">
+      <header className="page-head">
+        <p className="eyebrow">{bi('Booking', 'बुकिंग')}</p>
+        <h1>{bi('Book your appointment', 'अपना अपॉइंटमेंट बुक करें')}</h1>
+        <p className="lead">
+          {bi(
+            'Pick one or more services, choose a free slot and confirm. Prices and duration are calculated automatically.',
+            'एक या अधिक सेवाएँ चुनें, खाली समय चुनें और पुष्टि करें। दाम और अवधि स्वतः जुड़ जाते हैं।'
+          )}
+        </p>
+      </header>
 
-      {!bookable.length && (
-        <div className="notice notice-warn">
-          {t('book.priceListMissing')}{' '}
-          <Link to="/admin">{t('nav.admin')}</Link>
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
 
-      <div className="booking-grid">
-        <form className="booking-form card" onSubmit={handleSubmit}>
-          <div className="step-block">
-            <h2 className="step-title">{t('book.step1')}</h2>
-            <div className="service-options">
-              {bookable.map((item) => (
-                <label
-                  key={item.slug}
-                  className={`service-option${service?.slug === item.slug ? ' is-active' : ''}`}
-                >
-                  <input
-                    type="radio"
-                    name="service"
-                    value={item.slug}
-                    checked={service?.slug === item.slug}
-                    onChange={() => setSlug(item.slug)}
-                  />
-                  <span className="service-name">{serviceName(item, lang)}</span>
-                  <span className="service-price">{formatINR(item.price_inr)}</span>
-                </label>
-              ))}
-            </div>
+      {salons && salons.length === 0 ? (
+        <Empty>
+          {bi('No salon is available for booking yet.', 'अभी कोई सैलून बुकिंग के लिए उपलब्ध नहीं है।')}{' '}
+          <Link to="/owner">{bi('Register a salon', 'सैलून रजिस्टर करें')}</Link>
+        </Empty>
+      ) : null}
+
+      {salons && salons.length > 1 && !salonId ? (
+        <section className="section section--tight">
+          <div className="section-head">
+            <h2>{bi('Choose a salon', 'सैलून चुनें')}</h2>
           </div>
+          <div className="services-grid">
+            {salons.map((row) => (
+              <Link className="service-card" key={row.id} to={`/book?salon=${row.id}`}>
+                <div className="service-card-head">
+                  <h3 className="service-name">{row.name}</h3>
+                  <span className="service-price">{inr(row.minPrice)}</span>
+                </div>
+                <p className="service-desc">{row.city || row.address || ''}</p>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
-          <div className="step-block">
-            <h2 className="step-title">{t('book.step2')}</h2>
-            <div className="form-grid">
-              <div className="field">
-                <label className="label" htmlFor="booking-date">
-                  {t('book.date')}
+      {activeSalonId && !detail ? <Loading /> : null}
+
+      {detail ? (
+        <form className="booking-form" onSubmit={handleSubmit}>
+          <div className="booking-grid">
+            <div className="panel">
+              <h3 className="step-title">
+                1. {bi('Services', 'सेवाएँ')} · {salon?.name}
+              </h3>
+              {services.length === 0 ? (
+                <Empty>{bi('No services published.', 'कोई सेवा उपलब्ध नहीं।')}</Empty>
+              ) : (
+                <div className="service-options">
+                  {services.map((service) => (
+                    <label
+                      className={`service-option${selected.includes(service.id) ? ' selected' : ''}`}
+                      key={service.id}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(service.id)}
+                        onChange={() => toggleService(service.id)}
+                      />
+                      <span className="cell-strong">
+                        {bi(service.name, service.nameHi || service.name)}
+                      </span>
+                      <span className="cell-sub">
+                        {service.duration} {bi('min', 'मिनट')}
+                      </span>
+                      <span className="service-price">{inr(service.price)}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="panel">
+              <h3 className="step-title">2. {bi('Date & time', 'तारीख और समय')}</h3>
+              <div className="form-grid">
+                <label className="field">
+                  <span className="label">{bi('Date', 'तारीख')}</span>
+                  <input
+                    className="input"
+                    type="date"
+                    value={date}
+                    min={todayISO()}
+                    max={addDaysISO(todayISO(), 60)}
+                    onChange={(event) => setDate(event.target.value)}
+                    required
+                  />
                 </label>
-                <input
-                  id="booking-date"
-                  className="input"
-                  type="date"
-                  value={date}
-                  min={minDate}
-                  max={maxDate}
-                  onChange={(event) => {
-                    setDate(event.target.value);
-                    setTime('');
-                  }}
-                  required
-                />
+                <div className="field">
+                  <span className="label">
+                    {bi('Free slots', 'खाली समय')} {duration ? `· ${duration} ${bi('min', 'मिनट')}` : ''}
+                  </span>
+                  {slotsLoading ? (
+                    <Loading label={bi('Checking slots…', 'समय जाँच रहे हैं…')} />
+                  ) : slots.length === 0 ? (
+                    <p className="muted">
+                      {bi(
+                        'No free slot on this date. Try another day.',
+                        'इस तारीख को कोई खाली समय नहीं। दूसरा दिन चुनें।'
+                      )}
+                    </p>
+                  ) : (
+                    <div className="slot-grid">
+                      {slots.map((slot) => (
+                        <button
+                          type="button"
+                          key={slot}
+                          className={`slot${time === slot ? ' selected' : ''}`}
+                          onClick={() => setTime(slot)}
+                          aria-pressed={time === slot}
+                        >
+                          {fmtTime(slot)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div className="slot-grid mt-2">
-              {TIME_SLOTS.map((slot) => {
-                const isTaken = taken.includes(slot);
-                return (
-                  <button
-                    key={slot}
-                    type="button"
-                    className={`slot${time === slot ? ' is-active' : ''}${isTaken ? ' is-taken' : ''}`}
-                    onClick={() => setTime(slot)}
-                    aria-pressed={time === slot}
-                    title={isTaken ? t('book.slotTaken') : undefined}
-                  >
-                    {formatTime(slot, lang)}
-                    {isTaken && <span className="sr-only"> — {t('book.slotTaken')}</span>}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="help mt-2">{t('book.pendingSlots')}</p>
-          </div>
-
-          <div className="step-block">
-            <h2 className="step-title">{t('book.step3')}</h2>
-            <div className="field">
-              <label className="label" htmlFor="booking-notes">
-                {t('book.notes')} <span className="muted">({t('common.optional')})</span>
+            <div className="panel">
+              <h3 className="step-title">3. {bi('Your details', 'आपका विवरण')}</h3>
+              <div className="form-grid">
+                <label className="field">
+                  <span className="label">{bi('Name', 'नाम')}</span>
+                  <input
+                    className="input"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span className="label">{bi('Mobile number', 'मोबाइल नंबर')}</span>
+                  <input
+                    className="input"
+                    value={phone}
+                    inputMode="tel"
+                    onChange={(event) => setPhone(event.target.value)}
+                    placeholder="98XXXXXXXX"
+                  />
+                </label>
+              </div>
+              <label className="field">
+                <span className="label">{bi('Notes for the salon', 'सैलून के लिए टिप्पणी')}</span>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                  placeholder={bi('Optional', 'वैकल्पिक')}
+                />
               </label>
-              <textarea
-                id="booking-notes"
-                className="textarea"
-                rows={3}
-                placeholder={t('book.notesPh')}
-                value={notes}
-                maxLength={400}
-                onChange={(event) => setNotes(event.target.value)}
-              />
+            </div>
+
+            <div className="panel">
+              <h3 className="step-title">4. {bi('Payment', 'भुगतान')}</h3>
+              <label className="service-option">
+                <input
+                  type="radio"
+                  name="method"
+                  value="cash"
+                  checked={method === 'cash'}
+                  onChange={() => setMethod('cash')}
+                />
+                <span className="cell-strong">{bi('Pay at salon (cash)', 'सैलून में नकद भुगतान')}</span>
+              </label>
+              <label className="service-option">
+                <input
+                  type="radio"
+                  name="method"
+                  value="online"
+                  checked={method === 'online'}
+                  disabled={!salon?.onlinePayments}
+                  onChange={() => setMethod('online')}
+                />
+                <span className="cell-strong">{bi('Pay online', 'ऑनलाइन भुगतान')}</span>
+                <span className="cell-sub">
+                  {salon?.onlinePayments
+                    ? bi('UPI, cards, net banking', 'UPI, कार्ड, नेट बैंकिंग')
+                    : bi('Not enabled for this salon', 'इस सैलून के लिए उपलब्ध नहीं')}
+                </span>
+              </label>
+
+              <div className="summary">
+                <div className="summary-title">{bi('Summary', 'सारांश')}</div>
+                {chosen.length === 0 ? (
+                  <p className="muted">{bi('No service selected.', 'कोई सेवा नहीं चुनी।')}</p>
+                ) : (
+                  chosen.map((service) => (
+                    <div className="summary-row" key={service.id}>
+                      <span>{bi(service.name, service.nameHi || service.name)}</span>
+                      <span>{inr(service.price)}</span>
+                    </div>
+                  ))
+                )}
+                <div className="summary-row">
+                  <span>{bi('Estimated duration', 'अनुमानित अवधि')}</span>
+                  <span>{duration} {bi('min', 'मिनट')}</span>
+                </div>
+                <div className="summary-total">
+                  <span>{bi('Total', 'कुल')}</span>
+                  <strong>{inr(total)}</strong>
+                </div>
+              </div>
+
+              {!user ? (
+                <Notice tone="warn">
+                  <Link to="/login">{bi('Sign in', 'साइन इन')}</Link>{' '}
+                  {bi('to confirm this booking.', 'इस बुकिंग की पुष्टि के लिए।')}
+                </Notice>
+              ) : (
+                <button className="btn btn-gold btn-block" type="submit" disabled={submitting}>
+                  {submitting
+                    ? bi('Sending request…', 'अनुरोध भेज रहे हैं…')
+                    : bi('Request appointment', 'अपॉइंटमेंट का अनुरोध करें')}
+                </button>
+              )}
             </div>
           </div>
-
-          {error && <p className="notice notice-error">{error}</p>}
-
-          <button
-            type="submit"
-            className="btn btn-gold btn-block"
-            disabled={submitting || !bookable.length}
-          >
-            {submitting ? t('book.submitting') : t('book.submit')}
-          </button>
-          <p className="help mt-2">{t('book.statusNote')}</p>
         </form>
-
-        <aside className="summary card">
-          <span className="eyebrow">{t('book.summary')}</span>
-          <div className="summary-row">
-            <span>{t('book.service')}</span>
-            <strong>{service ? serviceName(service, lang) : '—'}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t('book.date')}</span>
-            <strong>{formatDate(date, lang)}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t('book.time')}</span>
-            <strong>{time ? formatTime(time, lang) : '—'}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t('book.duration')}</span>
-            <strong>
-              {service ? `${service.duration_minutes} ${t('common.min')}` : '—'}
-            </strong>
-          </div>
-          <div className="summary-row summary-total">
-            <span>{t('book.total')}</span>
-            <strong>{service ? formatINR(service.price_inr) : '—'}</strong>
-          </div>
-          <p className="help mt-2">
-            <ScissorsIcon style={{ width: 14, height: 14 }} /> {t('services.note')}
-          </p>
-          {slotsLoading && <p className="help">{t('common.loading')}</p>}
-        </aside>
-      </div>
+      ) : null}
     </div>
   );
 }
