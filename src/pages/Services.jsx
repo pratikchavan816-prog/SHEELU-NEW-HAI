@@ -19,7 +19,7 @@ export default function Services() {
       </div>
 
       <div className="services-grid">
-        {services.map((service) => (
+        {services.filter((service) => service.published !== false).map((service) => (
           <article className="service-card" key={service.slug}>
             <div className="service-card-head">
               <h2 className="service-name">{serviceName(service, lang)}</h2>
