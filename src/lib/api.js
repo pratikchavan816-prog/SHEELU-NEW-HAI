@@ -77,8 +77,18 @@ export function mapPriceList(rows = []) {
   }
 
   const live = new Map();
-  const extras = [];
+  const leftovers = [];
+
+  // Pass 1: a row already named like the SHEELU service wins.
   for (const row of rows) {
+    const catalog = FALLBACK_SERVICES.find((item) => nameKey(item.name_en) === nameKey(row.name));
+    if (catalog && !live.has(catalog.slug)) live.set(catalog.slug, row);
+    else leftovers.push(row);
+  }
+
+  // Pass 2: legacy names ("Men Haircut", "Beard Cutting", "Facial") fill the rest.
+  const extras = [];
+  for (const row of leftovers) {
     const catalog = index.get(nameKey(row.name));
     if (catalog && !live.has(catalog.slug)) live.set(catalog.slug, row);
     else extras.push(row);
