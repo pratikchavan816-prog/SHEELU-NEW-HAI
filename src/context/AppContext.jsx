@@ -1,201 +1,204 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { loadConfig } from '../lib/config.js';
 import { createSupabaseClient } from '../lib/supabaseClient.js';
+import {
+  checkIsAdmin,
+  fetchPriceList,
+  fetchProfile,
+  fetchSalon,
+  isMissingSchemaError,
+  recordLogin,
+} from '../lib/api.js';
 
 const AppContext = createContext(null);
 
 /**
  * Holds the runtime configuration, the Supabase client, the signed-in session,
- * the customer profile and the public salon settings (WhatsApp number).
+ * the customer profile, the salon row (name + WhatsApp number) and the live
+ * price list.
+ *
  * Nothing here is mocked: when Supabase is not configured the client is null and
- * every consumer renders an explicit "configuration required" state.
+ * every consumer renders an explicit "configuration required" notice instead of
+ * fake accounts or fake bookings.
  */
 export function AppProvider({ children }) {
   const [config, setConfig] = useState(null);
-  const [configError, setConfigError] = useState('');
   const [supabase, setSupabase] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [schemaReady, setSchemaReady] = useState(null);
-  const [salonWhatsApp, setSalonWhatsApp] = useState('');
-  const [adminEmails, setAdminEmails] = useState('');
-  const recordedRef = useRef(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [salon, setSalon] = useState(null);
+  const [services, setServices] = useState([]);
+  const [schemaMissing, setSchemaMissing] = useState(false);
+  const loggedRef = useRef(new Set());
 
-  // 1. Runtime configuration (Supabase URL + anon key come from the host env).
+  const user = session?.user || null;
+  const configured = Boolean(config?.configured && supabase);
+
+  /* ------------------------------------------------------------- config */
   useEffect(() => {
-    let active = true;
-    loadConfig()
-      .then((cfg) => {
-        if (!active) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const cfg = await loadConfig();
+        if (cancelled) return;
         setConfig(cfg);
-        setSalonWhatsApp(cfg.salonWhatsAppNumber || '');
-        if (cfg.configured) {
-          setSupabase(createSupabaseClient(cfg));
-        } else {
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setConfigError(err.message || 'Configuration could not be loaded.');
-        setLoading(false);
-      });
+        setSupabase(createSupabaseClient(cfg));
+      } catch {
+        if (!cancelled) setConfig({ configured: false, missing: ['SUPABASE_URL', 'SUPABASE_ANON_KEY'] });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
     return () => {
-      active = false;
+      cancelled = true;
     };
   }, []);
 
-  // 2. Existing session + auth state subscription.
-  useEffect(() => {
-    if (!supabase) return;
-    let active = true;
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!active) return;
-        setSession(data.session ?? null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+  /* -------------------------------------------------------- public data */
+  const reloadSalon = useCallback(async () => {
+    if (!supabase) return null;
+    try {
+      const [salonRow, priceList] = await Promise.all([
+        fetchSalon(supabase),
+        fetchPriceList(supabase),
+      ]);
+      setSalon(salonRow);
+      setServices(priceList);
+      setSchemaMissing(false);
+      return salonRow;
+    } catch (error) {
+      if (isMissingSchemaError(error)) setSchemaMissing(true);
+      return null;
+    }
+  }, [supabase]);
 
-    const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
+  useEffect(() => {
+    if (supabase) reloadSalon();
+  }, [supabase, reloadSalon]);
+
+  /* ------------------------------------------------------------ profile */
+  const reloadProfile = useCallback(async () => {
+    if (!supabase || !user) {
+      setProfile(null);
+      setIsAdmin(false);
+      return null;
+    }
+    try {
+      const [row, admin] = await Promise.all([
+        fetchProfile(supabase, user.id),
+        checkIsAdmin(supabase),
+      ]);
+      setProfile(
+        row || {
+          id: user.id,
+          email: user.email,
+          full_name: user.user_metadata?.full_name || 'Customer',
+          phone: user.user_metadata?.phone || '',
+          role: 'customer',
+          created_at: user.created_at,
+        }
+      );
+      setIsAdmin(Boolean(admin));
+      return row;
+    } catch (error) {
+      if (isMissingSchemaError(error)) setSchemaMissing(true);
+      setProfile({
+        id: user.id,
+        email: user.email,
+        full_name: user.user_metadata?.full_name || 'Customer',
+        phone: user.user_metadata?.phone || '',
+        role: 'customer',
+        created_at: user.created_at,
+      });
+      return null;
+    }
+  }, [supabase, user]);
+
+  useEffect(() => {
+    reloadProfile();
+  }, [reloadProfile]);
+
+  /* -------------------------------------------------------------- auth */
+  useEffect(() => {
+    if (!supabase) return undefined;
+
+    let active = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (active) setSession(data?.session ?? null);
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession ?? null);
-      if (event === 'SIGNED_OUT') setProfile(null);
+
+      // Record a real sign-in once per session for the owner dashboard.
+      const uid = nextSession?.user?.id;
+      if (uid && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION')) {
+        const stamp = `${uid}:${nextSession?.access_token?.slice(-12) || ''}`;
+        if (!loggedRef.current.has(stamp)) {
+          loggedRef.current.add(stamp);
+          const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+          recordLogin(supabase, agent);
+        }
+      }
     });
 
     return () => {
       active = false;
-      data.subscription.unsubscribe();
+      sub?.subscription?.unsubscribe?.();
     };
   }, [supabase]);
-
-  // 3. Profile row for the signed-in user (role drives admin access).
-  const loadProfile = useCallback(
-    async (userId) => {
-      if (!supabase || !userId) {
-        setProfile(null);
-        return null;
-      }
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, email, full_name, phone, role, created_at, last_login_at')
-        .eq('id', userId)
-        .maybeSingle();
-      if (error) {
-        setProfile(null);
-        return null;
-      }
-      setProfile(data ?? null);
-      return data;
-    },
-    [supabase]
-  );
-
-  useEffect(() => {
-    const userId = session?.user?.id;
-    if (!userId) {
-      setProfile(null);
-      recordedRef.current = false;
-      return;
-    }
-    loadProfile(userId);
-  }, [session?.user?.id, loadProfile]);
-
-  // 4. Public salon settings (WhatsApp number, owner emails) from the database.
-  const loadSalonSettings = useCallback(async () => {
-    if (!supabase) {
-      setSalonWhatsApp(config?.salonWhatsAppNumber || '');
-      return;
-    }
-    const { data, error } = await supabase.from('app_settings').select('key, value');
-    if (error) {
-      setSchemaReady(false);
-      return;
-    }
-    setSchemaReady(true);
-    const map = Object.fromEntries((data ?? []).map((row) => [row.key, row.value ?? '']));
-    setSalonWhatsApp((map.whatsapp_number || config?.salonWhatsAppNumber || '').trim());
-    setAdminEmails((map.admin_emails || '').trim());
-  }, [supabase, config]);
-
-  useEffect(() => {
-    if (!config) return;
-    loadSalonSettings();
-  }, [config, loadSalonSettings]);
-
-  // 5. Record a real login event once per browser tab, for the owner dashboard.
-  useEffect(() => {
-    const user = session?.user;
-    if (!supabase || !user || recordedRef.current) return;
-    recordedRef.current = true;
-    const key = `sheelu.login.${user.id}`;
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, '1');
-    supabase
-      .rpc('record_login', { p_user_agent: navigator.userAgent })
-      .then(({ error }) => {
-        if (error) sessionStorage.removeItem(key);
-      })
-      .catch(() => sessionStorage.removeItem(key));
-  }, [supabase, session?.user?.id]);
 
   const signOut = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+    setSession(null);
     setProfile(null);
-    recordedRef.current = false;
+    setIsAdmin(false);
   }, [supabase]);
 
-  const saveSalonSetting = useCallback(
-    async (key, value) => {
-      if (!supabase) return { error: new Error('Supabase is not configured.') };
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' });
-      if (!error) {
-        if (key === 'whatsapp_number') setSalonWhatsApp(String(value || '').trim());
-        if (key === 'admin_emails') setAdminEmails(String(value || '').trim());
-      }
-      return { error };
-    },
-    [supabase]
-  );
+  /* ------------------------------------------------------------ derived */
+  // The salon WhatsApp number is configurable from the owner dashboard (database)
+  // and can be overridden per deployment with SALON_WHATSAPP_NUMBER.
+  const salonWhatsApp = salon?.whatsapp || config?.salonWhatsAppNumber || '';
 
   const value = useMemo(
     () => ({
       config,
-      configError,
       supabase,
-      session,
-      user: session?.user ?? null,
-      profile,
+      configured,
       loading,
-      schemaReady,
-      isAdmin: profile?.role === 'admin',
+      session,
+      user,
+      profile,
+      isAdmin,
+      salon,
+      services,
       salonWhatsApp,
-      adminEmails,
+      schemaMissing,
+      reloadProfile,
+      reloadSalon,
+      reloadSalonSettings: reloadSalon,
       signOut,
-      reloadProfile: () => loadProfile(session?.user?.id),
-      reloadSalonSettings: loadSalonSettings,
-      saveSalonSetting,
-      configured: Boolean(config?.configured),
     }),
     [
       config,
-      configError,
       supabase,
-      session,
-      profile,
+      configured,
       loading,
-      schemaReady,
+      session,
+      user,
+      profile,
+      isAdmin,
+      salon,
+      services,
       salonWhatsApp,
-      adminEmails,
+      schemaMissing,
+      reloadProfile,
+      reloadSalon,
       signOut,
-      loadProfile,
-      loadSalonSettings,
-      saveSalonSetting,
     ]
   );
 
