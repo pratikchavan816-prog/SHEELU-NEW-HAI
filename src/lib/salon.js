@@ -79,6 +79,24 @@ export const FALLBACK_SERVICES = [
   },
 ];
 
+/**
+ * Other names the live public.services rows use for the six services above.
+ *
+ * The connected project already contained slotkaro rows ("Men Haircut",
+ * "Beard Cutting", "Facial"), so a live row is matched through these aliases and
+ * the SHEELU name and price are shown. Names are compared with every
+ * non-alphanumeric character removed and lower-cased, so "Men's Haircut" and
+ * "Men Haircut" both resolve to the same service.
+ */
+export const SERVICE_ALIASES = {
+  haircut: ["men's haircut", 'men haircut', 'mens haircut'],
+  'beard-trim': ['beard trim', 'beard cutting'],
+  facial: ["men's facial", 'men facial', 'facial'],
+  'hair-spa': ['hair spa'],
+  'head-massage': ['head massage'],
+  'extra-services': ['extra services', 'extra service'],
+};
+
 export const TIME_SLOTS = (() => {
   const slots = [];
   for (let minutes = 10 * 60; minutes <= 20 * 60 + 30; minutes += 30) {
