@@ -2,177 +2,296 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../i18n.jsx';
 import { useApp } from '../context/AppContext.jsx';
+import ConfigRequired from '../components/ConfigRequired.jsx';
+import { WhatsAppIcon } from '../components/Icons.jsx';
 import {
   buildBookingMessage,
   formatDate,
   formatDateTime,
   formatINR,
   formatTime,
-  normalizePhone,
+  serviceName,
   shortRef,
   statusKey,
   statusLabelKey,
   whatsappLink,
 } from '../lib/salon.js';
-import { WhatsAppIcon, CheckIcon, CloseIcon, ClockIcon, UsersIcon } from '../components/Icons.jsx';
+import {
+  bookingView,
+  ensureSalon,
+  fetchAllBookings,
+  fetchCustomers,
+  fetchLoginEvents,
+  saveWhatsApp,
+  setBookingStatus,
+} from '../lib/api.js';
 
 const STATUSES = ['pending', 'confirmed', 'cancelled'];
 
 export default function Admin() {
   const { t, lang } = useI18n();
-  const { supabase, user, salonWhatsApp, reloadSalonSettings, saveSalonSetting } = useApp();
+  const {
+    supabase,
+    configured,
+    user,
+    profile,
+    isAdmin,
+    salon,
+    services,
+    salonWhatsApp,
+    schemaMissing,
+    reloadSalon,
+    reloadProfile,
+  } = useApp();
 
-  const [appointments, setAppointments] = useState([]);
+  const [tab, setTab] = useState('bookings');
+  const [filter, setFilter] = useState('all');
+  const [bookings, setBookings] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [logins, setLogins] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [updating, setUpdating] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const [notice, setNotice] = useState('');
 
-  const [waNumber, setWaNumber] = useState(salonWhatsApp || '');
-  const [waSaving, setWaSaving] = useState(false);
-  const [waSaved, setWaSaved] = useState(false);
+  const [waInput, setWaInput] = useState('');
+  const [waStatus, setWaStatus] = useState('');
   const [waError, setWaError] = useState('');
 
-  const loadAll = useCallback(async () => {
+  const [setupName, setSetupName] = useState('SHEELU NEW HAIR');
+  const [setupWa, setSetupWa] = useState('');
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupError, setSetupError] = useState('');
+
+  useEffect(() => {
+    if (salon?.whatsapp) setWaInput(salon.whatsapp);
+  }, [salon?.whatsapp]);
+
+  /* --------------------------------------------------------------- load */
+  const load = useCallback(async () => {
+    if (!supabase || !isAdmin) return;
     setLoading(true);
-    const [apptRes, profileRes, loginRes] = await Promise.all([
-      supabase
-        .from('appointments')
-        .select('*')
-        .order('appointment_date', { ascending: false })
-        .order('appointment_time', { ascending: false }),
-      supabase
-        .from('profiles')
-        .select('id, full_name, phone, email, role, created_at, updated_at')
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('login_events')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(200),
-    ]);
-    setLoading(false);
-
-    const firstError = apptRes.error || profileRes.error || loginRes.error;
-    setLoadError(
-      firstError
-        ? `${firstError.message} — ${t('admin.setupHint')}`
-        : ''
-    );
-    setAppointments(apptRes.data || []);
-    setCustomers(profileRes.data || []);
-    setLogins(loginRes.data || []);
-  }, [supabase, t]);
-
-  useEffect(() => {
-    if (supabase && user) loadAll();
-  }, [supabase, user, loadAll]);
-
-  useEffect(() => {
-    if (salonWhatsApp) setWaNumber(salonWhatsApp);
-  }, [salonWhatsApp]);
-
-  async function changeStatus(id, status) {
-    setUpdating(id);
-    setActionError('');
-    const { error } = await supabase.from('appointments').update({ status }).eq('id', id);
-    setUpdating('');
-    if (error) {
-      setActionError(error.message);
-      return;
+    setError('');
+    try {
+      const [bookingRows, customerRows, loginRows] = await Promise.all([
+        fetchAllBookings(supabase),
+        fetchCustomers(supabase),
+        fetchLoginEvents(supabase),
+      ]);
+      setBookings(bookingRows.map((row) => bookingView(row, services)));
+      setCustomers(customerRows);
+      setLogins(loginRows);
+    } catch {
+      setError(t('admin.errorLoad'));
+    } finally {
+      setLoading(false);
     }
-    setAppointments((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, status } : item))
-    );
+  }, [supabase, isAdmin, services, t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  /* ------------------------------------------------------------- actions */
+  async function changeStatus(booking, status) {
+    setBusyId(booking.id);
+    setNotice('');
+    setError('');
+    try {
+      const row = await setBookingStatus(supabase, booking.id, status);
+      setBookings((prev) =>
+        prev.map((item) =>
+          item.id === booking.id ? bookingView({ ...item, ...row, service_id: item.service_id }, services) : item
+        )
+      );
+      setNotice(t('admin.updated'));
+    } catch {
+      setError(t('admin.updateFailed'));
+    } finally {
+      setBusyId('');
+    }
   }
 
-  async function saveWhatsApp(event) {
+  async function handleSaveWhatsApp(event) {
     event.preventDefault();
+    setWaStatus('');
     setWaError('');
-    setWaSaved(false);
-    const digits = normalizePhone(waNumber);
+    const digits = waInput.replace(/[^\d]/g, '');
     if (digits.length < 10) {
       setWaError(t('admin.waInvalid'));
       return;
     }
-    setWaSaving(true);
-    const { error } = await saveSalonSetting('whatsapp_number', digits);
-    setWaSaving(false);
-    if (error) {
-      setWaError(error.message);
-      return;
+    try {
+      await saveWhatsApp(supabase, salon.id, digits);
+      setWaStatus(t('admin.waSaved'));
+      await reloadSalon();
+    } catch {
+      setWaError(t('admin.settings.error'));
     }
-    await reloadSalonSettings();
-    setWaSaved(true);
   }
+
+  async function handleSetup(event) {
+    event.preventDefault();
+    setSetupBusy(true);
+    setSetupError('');
+    try {
+      await ensureSalon(supabase, { name: setupName, whatsapp: setupWa });
+      await reloadSalon();
+      await reloadProfile();
+    } catch {
+      setSetupError(t('admin.setup.failed'));
+    } finally {
+      setSetupBusy(false);
+    }
+  }
+
+  const counts = useMemo(() => {
+    const base = { pending: 0, confirmed: 0, cancelled: 0, all: bookings.length, revenue: 0, today: 0 };
+    const today = new Date().toISOString().slice(0, 10);
+    for (const item of bookings) {
+      const key = statusKey(item.status);
+      base[key] += 1;
+      if (key === 'confirmed') base.revenue += item.price_inr;
+      if (item.appointment_date === today && key !== 'cancelled') base.today += 1;
+    }
+    return base;
+  }, [bookings]);
+
+  const visible = useMemo(
+    () => (filter === 'all' ? bookings : bookings.filter((item) => statusKey(item.status) === filter)),
+    [bookings, filter]
+  );
 
   const lastLoginByUser = useMemo(() => {
     const map = new Map();
-    for (const event of logins) {
-      if (!map.has(event.user_id)) map.set(event.user_id, event);
+    for (const entry of logins) {
+      if (entry.user_id && !map.has(entry.user_id)) map.set(entry.user_id, entry.created_at);
     }
     return map;
   }, [logins]);
 
-  const counts = useMemo(
-    () => ({
-      all: appointments.length,
-      pending: appointments.filter((a) => a.status === 'pending').length,
-      confirmed: appointments.filter((a) => a.status === 'confirmed').length,
-      cancelled: appointments.filter((a) => a.status === 'cancelled').length,
-      revenue: appointments
-        .filter((a) => a.status === 'confirmed')
-        .reduce((sum, a) => sum + (a.price_inr || 0), 0),
-    }),
-    [appointments]
-  );
+  /* -------------------------------------------------------------- guards */
+  if (!configured) {
+    return (
+      <div className="container section--tight">
+        <ConfigRequired />
+      </div>
+    );
+  }
 
-  const visible = filter === 'all' ? appointments : appointments.filter((a) => a.status === filter);
+  if (schemaMissing) {
+    return (
+      <div className="container section--tight">
+        <div className="card">
+          <h1>{t('admin.title')}</h1>
+          <p className="notice notice-warn">{t('admin.schemaMissing')}</p>
+          <p className="help">{t('admin.setupHint')}</p>
+        </div>
+      </div>
+    );
+  }
 
+  // No salon row yet: the signed-in owner creates it (and the price list) here.
+  if (!salon) {
+    return (
+      <div className="container section--tight">
+        <div className="auth-wrap">
+          <form className="auth-card card" onSubmit={handleSetup}>
+            <div className="auth-head">
+              <span className="eyebrow">{t('admin.title')}</span>
+              <h1>{t('admin.setup.title')}</h1>
+              <p className="help">{t('admin.setup.body')}</p>
+            </div>
+
+            <div className="field">
+              <label className="label" htmlFor="setup-name">
+                {t('admin.setup.nameLabel')}
+              </label>
+              <input
+                id="setup-name"
+                className="input"
+                value={setupName}
+                onChange={(event) => setSetupName(event.target.value)}
+                maxLength={80}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label className="label" htmlFor="setup-wa">
+                {t('admin.waNumber')}
+              </label>
+              <input
+                id="setup-wa"
+                className="input"
+                inputMode="numeric"
+                placeholder="919876543210"
+                value={setupWa}
+                onChange={(event) => setSetupWa(event.target.value)}
+              />
+              <p className="help">{t('admin.waHint')}</p>
+            </div>
+
+            {setupError && <p className="notice notice-error">{setupError}</p>}
+
+            <button type="submit" className="btn btn-gold btn-block" disabled={setupBusy}>
+              {setupBusy ? t('common.saving') : t('admin.setup.cta')}
+            </button>
+            <p className="help mt-2">{t('admin.setup.priceListNote')}</p>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // A salon exists but belongs to another account.
+  if (!isAdmin) {
+    return (
+      <div className="container section--tight">
+        <div className="card">
+          <h1>{t('admin.notAuthorized.title')}</h1>
+          <p className="lead">{t('admin.notAuthorized.body')}</p>
+          <p className="help">
+            {t('admin.notAuthorized.signedInAs')} <strong>{profile?.email || user?.email}</strong>
+          </p>
+          <div className="btn-row mt-2">
+            <Link className="btn btn-gold" to="/account">
+              {t('nav.account')}
+            </Link>
+            <Link className="btn btn-outline" to="/">
+              {t('nav.home')}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* ----------------------------------------------------------- dashboard */
   return (
     <div className="container section">
       <div className="page-head">
-        <div>
-          <span className="eyebrow">{t('admin.lead')}</span>
-          <h1>{t('admin.title')}</h1>
-          <p className="lead">{user?.email}</p>
-        </div>
-        <div className="btn-row">
-          <button type="button" className="btn btn-outline btn-sm" onClick={loadAll} disabled={loading}>
-            {t('admin.refresh')}
-          </button>
-          <Link className="btn btn-ghost btn-sm" to="/setup">
-            {t('nav.setup')}
-          </Link>
-        </div>
+        <span className="eyebrow">{salon?.name || t('brand.name')}</span>
+        <h1>{t('admin.title')}</h1>
+        <p className="lead">{t('admin.lead')}</p>
       </div>
 
-      {loadError && <div className="notice notice-error">{loadError}</div>}
-      {actionError && <div className="notice notice-error">{actionError}</div>}
-
-      <div className="stat-grid">
+      <div className="admin-stats">
+        <div className="stat">
+          <span className="stat-label">{t('admin.stat.customers')}</span>
+          <span className="stat-value">{customers.length}</span>
+        </div>
         <div className="stat">
           <span className="stat-label">{t('admin.stat.total')}</span>
           <span className="stat-value">{counts.all}</span>
         </div>
         <div className="stat">
-          <span className="stat-label">{t('status.pending')}</span>
-          <span className="stat-value gold">{counts.pending}</span>
+          <span className="stat-label">{t('admin.stat.pending')}</span>
+          <span className="stat-value">{counts.pending}</span>
         </div>
         <div className="stat">
-          <span className="stat-label">{t('status.confirmed')}</span>
-          <span className="stat-value ok">{counts.confirmed}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">{t('status.cancelled')}</span>
-          <span className="stat-value danger">{counts.cancelled}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-label">{t('admin.stat.customers')}</span>
-          <span className="stat-value">{customers.length}</span>
+          <span className="stat-label">{t('admin.stat.today')}</span>
+          <span className="stat-value">{counts.today}</span>
         </div>
         <div className="stat">
           <span className="stat-label">{t('admin.stat.revenue')}</span>
@@ -180,38 +299,57 @@ export default function Admin() {
         </div>
       </div>
 
-      <section className="card">
-        <div className="section-head">
-          <h2 className="section-title">
-            <ClockIcon style={{ width: 18, height: 18 }} /> {t('admin.appointments')}
-          </h2>
-          <div className="filter-row">
-            {['all', ...STATUSES].map((key) => (
+      <div className="admin-tabs">
+        <button
+          type="button"
+          className={`tab${tab === 'bookings' ? ' is-active' : ''}`}
+          onClick={() => setTab('bookings')}
+        >
+          {t('admin.tab.bookings')}
+        </button>
+        <button
+          type="button"
+          className={`tab${tab === 'customers' ? ' is-active' : ''}`}
+          onClick={() => setTab('customers')}
+        >
+          {t('admin.tab.customers')}
+        </button>
+        <button
+          type="button"
+          className={`tab${tab === 'settings' ? ' is-active' : ''}`}
+          onClick={() => setTab('settings')}
+        >
+          {t('admin.tab.settings')}
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={loading}>
+          {loading ? t('common.loading') : t('admin.refresh')}
+        </button>
+      </div>
+
+      {error && <p className="notice notice-error">{error}</p>}
+      {notice && <p className="notice notice-ok">{notice}</p>}
+
+      {tab === 'bookings' && (
+        <>
+          <div className="filters">
+            {['all', ...STATUSES].map((value) => (
               <button
+                key={value}
                 type="button"
-                key={key}
-                className={`chip${filter === key ? ' active' : ''}`}
-                onClick={() => setFilter(key)}
+                className={`filter-btn${filter === value ? ' is-active' : ''}`}
+                onClick={() => setFilter(value)}
               >
-                {key === 'all' ? t('admin.filterAll') : t(`status.${key}`)}
-                <span className="chip-count">
-                  {key === 'all' ? counts.all : counts[key]}
-                </span>
+                {t(value === 'all' ? 'admin.filter.all' : `admin.filter.${value}`)}
+                {value !== 'all' && ` (${counts[value]})`}
               </button>
             ))}
           </div>
-        </div>
 
-        {loading && (
-          <p className="help">
-            <span className="spinner" aria-hidden="true" /> {t('common.loading')}
-          </p>
-        )}
-
-        {!loading && visible.length === 0 && <p className="help">{t('admin.noAppointments')}</p>}
-
-        {visible.length > 0 && (
-          <>
+          {visible.length === 0 ? (
+            <div className="empty card">
+              <p>{filter === 'all' ? t('admin.empty') : t('admin.emptyFilter')}</p>
+            </div>
+          ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -226,239 +364,190 @@ export default function Admin() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visible.map((item) => (
-                    <tr key={item.id}>
-                      <td data-label={t('admin.col.customer')}>
-                        <strong>{item.customer_name}</strong>
-                        {item.customer_phone && <div className="cell-sub">{item.customer_phone}</div>}
-                        <div className="cell-sub">
-                          {t('book.reference')}: {shortRef(item.id)}
-                        </div>
-                      </td>
-                      <td data-label={t('admin.col.service')}>{item.service_name}</td>
-                      <td data-label={t('admin.col.date')}>{formatDate(item.appointment_date, lang)}</td>
-                      <td data-label={t('admin.col.time')}>{formatTime(item.appointment_time, lang)}</td>
-                      <td data-label={t('admin.col.price')}>{formatINR(item.price_inr)}</td>
-                      <td data-label={t('admin.col.status')}>
-                        <span className={`status-chip status-${statusKey(item.status)}`}>
-                          {t(statusLabelKey(item.status))}
+                  {visible.map((item) => {
+                    const waHref = whatsappLink(
+                      item.phone,
+                      buildBookingMessage({ t, lang, booking: item, salonName: salon?.name })
+                    );
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <div className="cell-strong">{item.customer_name}</div>
+                          <div className="cell-sub">
+                            {item.phone || '—'} · #{shortRef(item.id)}
+                          </div>
+                          {item.notes && <div className="cell-sub">{item.notes}</div>}
+                        </td>
+                        <td>{lang === 'hi' ? item.service_name_hi : item.service_name}</td>
+                        <td>{formatDate(item.appointment_date, lang)}</td>
+                        <td>{formatTime(item.appointment_time, lang)}</td>
+                        <td>{formatINR(item.price_inr)}</td>
+                        <td>
+                          <span className={`status-chip status-${statusKey(item.status)}`}>
+                            {t(statusLabelKey(item.status))}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            <select
+                              className="select status-select"
+                              aria-label={t('admin.col.status')}
+                              value={statusKey(item.status)}
+                              disabled={busyId === item.id}
+                              onChange={(event) => changeStatus(item, event.target.value)}
+                            >
+                              {STATUSES.map((status) => (
+                                <option key={status} value={status}>
+                                  {t(`status.${status}`)}
+                                </option>
+                              ))}
+                            </select>
+                            {waHref && (
+                              <a
+                                className="btn btn-wa btn-sm"
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={t('admin.messageCustomer')}
+                              >
+                                <WhatsAppIcon style={{ width: 16, height: 16 }} />
+                                <span className="sr-only">{t('admin.messageCustomer')}</span>
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'customers' && (
+        <>
+          <p className="help">{t('admin.customersHint')}</p>
+          {customers.length === 0 ? (
+            <div className="empty card">
+              <p>{t('admin.noCustomers')}</p>
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t('admin.col.name')}</th>
+                    <th>{t('admin.col.email')}</th>
+                    <th>{t('admin.col.phone')}</th>
+                    <th>{t('admin.col.role')}</th>
+                    <th>{t('admin.col.registered')}</th>
+                    <th>{t('admin.col.lastLogin')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {customers.map((customer) => (
+                    <tr key={customer.id}>
+                      <td className="cell-strong">{customer.full_name || '—'}</td>
+                      <td>{customer.email || '—'}</td>
+                      <td>{customer.phone || '—'}</td>
+                      <td>
+                        <span className={`chip${customer.role === 'admin' ? ' badge-gold' : ''}`}>
+                          {customer.role === 'admin'
+                            ? t('admin.customers.roleAdmin')
+                            : t('admin.customers.roleCustomer')}
                         </span>
                       </td>
-                      <td data-label={t('admin.col.actions')}>
-                        <div className="action-row">
-                          <select
-                            className="input input-sm"
-                            value={statusKey(item.status)}
-                            disabled={updating === item.id}
-                            onChange={(event) => changeStatus(item.id, event.target.value)}
-                            aria-label={t('admin.col.status')}
-                          >
-                            {STATUSES.map((status) => (
-                              <option key={status} value={status}>
-                                {t(`status.${status}`)}
-                              </option>
-                            ))}
-                          </select>
-                          {salonWhatsApp && (
-                            <a
-                              className="btn btn-wa btn-sm"
-                              href={whatsappLink(
-                                salonWhatsApp,
-                                buildBookingMessage({ t, lang, booking: item })
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={t('admin.sendWhatsApp')}
-                            >
-                              <WhatsAppIcon style={{ width: 16, height: 16 }} />
-                            </a>
-                          )}
-                        </div>
+                      <td>{formatDateTime(customer.created_at, lang)}</td>
+                      <td>
+                        {lastLoginByUser.get(customer.id) || customer.last_login_at ? (
+                          formatDateTime(
+                            lastLoginByUser.get(customer.id) || customer.last_login_at,
+                            lang
+                          )
+                        ) : (
+                          <span className="muted">{t('admin.neverLoggedIn')}</span>
+                        )}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          )}
 
-            <div className="mobile-list">
-              {visible.map((item) => (
-                <article className="booking-card" key={`m-${item.id}`}>
-                  <div className="booking-card-head">
-                    <strong>{item.customer_name}</strong>
-                    <span className={`status-chip status-${statusKey(item.status)}`}>
-                      {t(statusLabelKey(item.status))}
-                    </span>
-                  </div>
-                  <p className="booking-meta">
-                    {item.service_name} · {formatINR(item.price_inr)}
-                  </p>
-                  <p className="booking-meta">
-                    {formatDate(item.appointment_date, lang)} · {formatTime(item.appointment_time, lang)}
-                  </p>
-                  {item.customer_phone && <p className="booking-ref">{item.customer_phone}</p>}
-                  <div className="action-row">
-                    <select
-                      className="input input-sm"
-                      value={statusKey(item.status)}
-                      disabled={updating === item.id}
-                      onChange={(event) => changeStatus(item.id, event.target.value)}
-                      aria-label={t('admin.col.status')}
-                    >
-                      {STATUSES.map((status) => (
-                        <option key={status} value={status}>
-                          {t(`status.${status}`)}
-                        </option>
-                      ))}
-                    </select>
-                    {salonWhatsApp && (
-                      <a
-                        className="btn btn-wa btn-sm"
-                        href={whatsappLink(
-                          salonWhatsApp,
-                          buildBookingMessage({ t, lang, booking: item })
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <WhatsAppIcon style={{ width: 16, height: 16 }} />
-                        {t('common.whatsapp')}
-                      </a>
-                    )}
-                  </div>
-                </article>
+          <h2 className="mini-title mt-3">{t('admin.loginLog')}</h2>
+          <p className="help">{t('admin.loginLogHint')}</p>
+          {logins.length === 0 ? (
+            <div className="empty card">
+              <p>{t('admin.noLogins')}</p>
+            </div>
+          ) : (
+            <div className="login-log card">
+              {logins.map((entry) => (
+                <div className="summary-row" key={entry.id}>
+                  <span>{entry.email || entry.user_id}</span>
+                  <span className="muted">{formatDateTime(entry.created_at, lang)}</span>
+                </div>
               ))}
             </div>
-          </>
-        )}
-      </section>
+          )}
+        </>
+      )}
 
-      <div className="dashboard-grid">
-        <section className="card">
-          <div className="section-head">
-            <h2 className="section-title">
-              <UsersIcon style={{ width: 18, height: 18 }} /> {t('admin.customers')}
-            </h2>
-            <span className="chip-count">{customers.length}</span>
-          </div>
-          <p className="help">{t('admin.customersHint')}</p>
+      {tab === 'settings' && (
+        <div className="panel card">
+          <h2 className="section-title">{t('admin.settings.title')}</h2>
+          <p className="help">{t('admin.settings.lead')}</p>
 
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>{t('admin.col.name')}</th>
-                  <th>{t('admin.col.email')}</th>
-                  <th>{t('admin.col.phone')}</th>
-                  <th>{t('admin.col.registered')}</th>
-                  <th>{t('admin.col.lastLogin')}</th>
-                  <th>{t('admin.col.role')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {customers.map((person) => {
-                  const lastLogin = lastLoginByUser.get(person.id);
-                  return (
-                    <tr key={person.id}>
-                      <td data-label={t('admin.col.name')}>{person.full_name || '—'}</td>
-                      <td data-label={t('admin.col.email')}>{person.email || '—'}</td>
-                      <td data-label={t('admin.col.phone')}>{person.phone || '—'}</td>
-                      <td data-label={t('admin.col.registered')}>
-                        {formatDateTime(person.created_at, lang)}
-                      </td>
-                      <td data-label={t('admin.col.lastLogin')}>
-                        {lastLogin ? formatDateTime(lastLogin.created_at, lang) : t('admin.neverLoggedIn')}
-                      </td>
-                      <td data-label={t('admin.col.role')}>
-                        <span className={`role-chip role-${person.role}`}>{person.role}</span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {customers.length === 0 && !loading && <p className="help">{t('admin.noCustomers')}</p>}
-
-          <div className="mobile-list">
-            {customers.map((person) => {
-              const lastLogin = lastLoginByUser.get(person.id);
-              return (
-                <article className="booking-card" key={`c-${person.id}`}>
-                  <div className="booking-card-head">
-                    <strong>{person.full_name || person.email}</strong>
-                    <span className={`role-chip role-${person.role}`}>{person.role}</span>
-                  </div>
-                  <p className="booking-meta">{person.email}</p>
-                  <p className="booking-meta">{person.phone || '—'}</p>
-                  <p className="booking-ref">
-                    {t('admin.col.registered')}: {formatDateTime(person.created_at, lang)}
-                  </p>
-                  <p className="booking-ref">
-                    {t('admin.col.lastLogin')}:{' '}
-                    {lastLogin ? formatDateTime(lastLogin.created_at, lang) : t('admin.neverLoggedIn')}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="card">
-          <h2 className="section-title">{t('admin.settings')}</h2>
-          <form className="form" onSubmit={saveWhatsApp}>
+          <form className="form" onSubmit={handleSaveWhatsApp}>
             <div className="field">
-              <label className="label" htmlFor="wa-number">
+              <label className="label" htmlFor="salon-wa">
                 {t('admin.waNumber')}
               </label>
               <input
-                id="wa-number"
+                id="salon-wa"
                 className="input"
-                type="tel"
                 inputMode="numeric"
                 placeholder="919876543210"
-                value={waNumber}
-                onChange={(event) => setWaNumber(event.target.value)}
+                value={waInput}
+                onChange={(event) => setWaInput(event.target.value)}
               />
               <p className="help">{t('admin.waHint')}</p>
             </div>
-            {waError && <div className="notice notice-error">{waError}</div>}
-            {waSaved && <div className="notice notice-ok">{t('admin.waSaved')}</div>}
-            <button type="submit" className="btn btn-gold" disabled={waSaving}>
-              {waSaving ? t('common.loading') : t('admin.waSave')}
-            </button>
+
+            {waStatus && <p className="notice notice-ok">{waStatus}</p>}
+            {waError && <p className="notice notice-error">{waError}</p>}
+
+            <div className="btn-row">
+              <button type="submit" className="btn btn-gold">
+                {t('admin.waSave')}
+              </button>
+              <Link className="btn btn-outline" to="/services">
+                {t('nav.services')}
+              </Link>
+            </div>
           </form>
 
-          <div className="notice" style={{ marginTop: 18 }}>
-            <strong>{t('admin.loginLog')}</strong>
-            <p className="help" style={{ margin: '6px 0 10px' }}>
-              {t('admin.loginLogHint')}
-            </p>
-            <div className="stack-sm">
-              {logins.slice(0, 8).map((event) => (
-                <div className="log-row" key={event.id}>
-                  <span className="log-time">{formatDateTime(event.created_at, lang)}</span>
-                  <span className="log-mail">{event.email || event.user_id}</span>
-                </div>
-              ))}
-              {logins.length === 0 && <span className="help">{t('admin.noLogins')}</span>}
+          <div className="summary mt-3">
+            <div className="summary-row">
+              <span>{t('admin.setup.nameLabel')}</span>
+              <strong>{salon?.name}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t('admin.col.price')}</span>
+              <strong>
+                {services.filter((item) => item.inDb).length} / {services.length}
+              </strong>
+            </div>
+            <div className="summary-row">
+              <span>{t('common.whatsapp')}</span>
+              <strong>{salonWhatsApp || '—'}</strong>
             </div>
           </div>
-
-          <div className="icon-row" style={{ marginTop: 16 }}>
-            <span className="pill">
-              <CheckIcon style={{ width: 14, height: 14 }} /> {t('status.confirmed')}
-            </span>
-            <span className="pill">
-              <ClockIcon style={{ width: 14, height: 14 }} /> {t('status.pending')}
-            </span>
-            <span className="pill">
-              <CloseIcon style={{ width: 14, height: 14 }} /> {t('status.cancelled')}
-            </span>
-          </div>
-        </section>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
