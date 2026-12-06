@@ -1263,9 +1263,12 @@ create or replace function public.sheelu_confirm_payment(
   p_payment uuid, p_provider_payment_id text default null,
   p_provider text default null, p_amount numeric default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare q record; v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+declare q record;
 begin
-  if v_role not in ('service_role', 'supabase_admin') and not public.sheelu_is_super() then
+  -- Online payments are confirmed by the app server over the REST API with a
+  -- verified gateway signature; this RPC stays available to the Super Admin for
+  -- manual reconciliation only.
+  if not public.sheelu_is_super() then
     raise exception 'FORBIDDEN' using errcode = '42501';
   end if;
   select * into q from public.payments where id = p_payment;
@@ -1957,9 +1960,6 @@ begin
     execute format('grant execute on function %s to authenticated', r.sig);
   end loop;
   execute 'grant execute on function public.sheelu_log_error(text, text, jsonb, text, text) to anon';
-  execute 'grant execute on function public.sheelu_confirm_payment(uuid, text, text, numeric) to service_role';
-  execute 'grant execute on function public.sheelu_refund_payment(uuid, numeric, text) to service_role';
-  execute 'grant execute on function public.sheelu_log_error(text, text, jsonb, text, text) to service_role';
 end;
 $$;
 
