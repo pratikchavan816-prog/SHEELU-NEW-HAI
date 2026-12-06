@@ -64,26 +64,33 @@ export function createApp(env = process.env) {
     res.json(buildPublicConfig(env));
   });
 
-  if (fs.existsSync(DIST)) {
+  const hasBuild = fs.existsSync(path.join(DIST, 'index.html'));
+
+  if (hasBuild) {
     app.use(
       express.static(DIST, {
+        index: false,
         setHeaders(res, filePath) {
           if (filePath.endsWith('index.html')) res.set('Cache-Control', 'no-cache');
           else res.set('Cache-Control', 'public, max-age=31536000, immutable');
         },
       })
     );
-    app.get(/^(?!\/api\/).*/, (_req, res) => {
-      res.sendFile(path.join(DIST, 'index.html'));
-    });
-  } else {
-    app.get(/^(?!\/api\/).*/, (_req, res) => {
-      res
+  }
+
+  // SPA fallback: any non-API GET returns the client entry point.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.path.startsWith('/api/')) return next();
+    if (!hasBuild) {
+      return res
         .status(503)
         .type('text/plain')
         .send('Frontend build not found. Run "npm run build" before starting the server.');
-    });
-  }
+    }
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(path.join(DIST, 'index.html'));
+  });
 
   return app;
 }
