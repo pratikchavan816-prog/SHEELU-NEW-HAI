@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createApp, buildPublicConfig, readSupabaseConfig } from '../server/index.js';
 import { authErrorKey } from '../src/lib/authErrors.js';
@@ -69,7 +70,7 @@ test('Supabase auth errors map to translatable keys', () => {
 });
 
 test('schema.sql defines real tables, RLS and the three booking statuses', () => {
-  const schema = readFileSyncSafe(path.join(ROOT, 'supabase/schema.sql'));
+  const schema = readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8');
   for (const table of ['profiles', 'services', 'appointments', 'login_events', 'app_settings']) {
     assert.ok(
       schema.includes(`create table if not exists public.${table}`),
@@ -82,7 +83,3 @@ test('schema.sql defines real tables, RLS and the three booking statuses', () =>
   assert.ok(schema.includes('create or replace function public.record_login'));
   assert.ok(schema.includes('create trigger on_auth_user_created'));
 });
-
-function readFileSyncSafe(file) {
-  return require('node:fs').readFileSync(file, 'utf8');
-}
