@@ -1,35 +1,31 @@
 -- ============================================================================
--- SHEELU NEW HAIR — Supabase schema
--- Run this ONCE in: Supabase Dashboard → SQL Editor → New query → Run
--- It creates every table, security policy, trigger and the service price list.
+-- SHEELU NEW HAIR — Supabase migration (ADDITIVE, idempotent)
+--
+-- The connected project already contains: public.salons, public.services,
+-- public.bookings (the slotkaro booking schema). This file does NOT recreate or
+-- duplicate those tables. It only:
+--   1. adds public.profiles        (customer records + role)
+--   2. adds public.login_events    (real sign-in history for the owner dashboard)
+--   3. adds public.bookings.user_id / notes (nullable, existing rows untouched)
+--   4. adds security-definer RPCs the website calls (price list, slots, booking,
+--      status changes, WhatsApp number, salon bootstrap, login log)
+--   5. enables Row Level Security with explicit policies
+--
+-- Nothing here drops a table, deletes a row or changes an existing price.
+-- Running it twice is safe. Run in: Supabase Dashboard → SQL Editor → Run.
 -- ============================================================================
 
 create extension if not exists pgcrypto;
 
 -- ---------------------------------------------------------------------------
--- 1. Salon settings (key/value). WhatsApp number lives here so the owner can
---    change it from the admin dashboard without a redeploy.
--- ---------------------------------------------------------------------------
-create table if not exists public.app_settings (
-  key        text primary key,
-  value      text,
-  updated_at timestamptz not null default now()
-);
-
-insert into public.app_settings (key, value) values ('whatsapp_number', '')
-  on conflict (key) do nothing;
-insert into public.app_settings (key, value) values ('admin_emails', '')
-  on conflict (key) do nothing;
-
--- ---------------------------------------------------------------------------
--- 2. Customer / owner profiles (1:1 with auth.users)
+-- 1. Customer profiles (1:1 with auth.users)
 -- ---------------------------------------------------------------------------
 create table if not exists public.profiles (
   id            uuid primary key references auth.users (id) on delete cascade,
   email         text,
   full_name     text not null default 'Customer',
   phone         text,
-  role          text not null default 'customer' check (role in ('customer', 'admin')),
+  role          text not null default 'customer',
   created_at    timestamptz not null default now(),
   last_login_at timestamptz
 );
@@ -38,219 +34,400 @@ create index if not exists profiles_role_idx on public.profiles (role);
 create index if not exists profiles_created_idx on public.profiles (created_at desc);
 
 -- ---------------------------------------------------------------------------
--- 3. Services and prices (seeded with the salon price list)
--- ---------------------------------------------------------------------------
-create table if not exists public.services (
-  id               uuid primary key default gen_random_uuid(),
-  slug             text not null unique,
-  name_en          text not null,
-  name_hi          text not null,
-  description_en   text,
-  description_hi   text,
-  price_inr        integer not null check (price_inr >= 0),
-  duration_minutes integer not null default 30,
-  sort_order       integer not null default 0,
-  active           boolean not null default true
-);
-
-insert into public.services (slug, name_en, name_hi, description_en, description_hi, price_inr, duration_minutes, sort_order)
-values
-  ('haircut', 'Men''s Haircut', 'पुरुषों का हेयरकट',
-   'Precision scissor and clipper cut, finished with a hot towel and styling.',
-   'कैंची और क्लिपर से सटीक कट, गर्म तौलिया और स्टाइलिंग के साथ।', 60, 30, 1),
-  ('beard-trim', 'Beard Trim', 'दाढ़ी ट्रिम',
-   'Shape, line-up and trim for a clean, sharp beard line.',
-   'साफ और शार्प दाढ़ी लाइन के लिए शेप, लाइन-अप और ट्रिम।', 30, 15, 2),
-  ('facial', 'Men''s Facial', 'पुरुषों का फेशियल',
-   'Deep cleanse, scrub and massage to refresh tired skin.',
-   'थकी त्वचा को ताज़ा करने के लिए डीप क्लींज़, स्क्रब और मसाज।', 90, 40, 3),
-  ('hair-spa', 'Hair Spa', 'हेयर स्पा',
-   'Nourishing hair spa treatment for soft, strong and healthy hair.',
-   'मुलायम, मजबूत और स्वस्थ बालों के लिए पोषणकारी हेयर स्पा।', 90, 40, 4),
-  ('head-massage', 'Head Massage', 'हेड मसाज',
-   'Relaxing head, neck and shoulder massage with warm oil.',
-   'गर्म तेल के साथ सिर, गर्दन और कंधे की आरामदायक मसाज।', 50, 20, 5),
-  ('extra-services', 'Extra Services', 'अतिरिक्त सेवाएँ',
-   'Colour touch-up, shave, face wash, ear cleaning or hair wash add-ons.',
-   'कलर टच-अप, शेव, फेस वॉश, कान सफ़ाई या हेयर वॉश जैसी अतिरिक्त सेवाएँ।', 20, 15, 6)
-on conflict (slug) do nothing;
-
--- ---------------------------------------------------------------------------
--- 4. Appointment requests
--- ---------------------------------------------------------------------------
-create table if not exists public.appointments (
-  id               uuid primary key default gen_random_uuid(),
-  customer_id      uuid not null references public.profiles (id) on delete cascade,
-  customer_name    text not null,
-  customer_phone   text,
-  service_id       uuid references public.services (id) on delete set null,
-  service_name     text not null,
-  price_inr        integer not null default 0,
-  appointment_date date not null,
-  appointment_time time not null,
-  notes            text,
-  status           text not null default 'pending' check (status in ('pending', 'confirmed', 'cancelled')),
-  created_at       timestamptz not null default now(),
-  updated_at       timestamptz not null default now()
-);
-
-create index if not exists appointments_slot_idx on public.appointments (appointment_date desc, appointment_time);
-create index if not exists appointments_customer_idx on public.appointments (customer_id, created_at desc);
-create index if not exists appointments_status_idx on public.appointments (status);
-
--- ---------------------------------------------------------------------------
--- 5. Login activity (shown to the owner in the admin dashboard)
+-- 2. Login activity (owner dashboard: customer registrations + login info)
 -- ---------------------------------------------------------------------------
 create table if not exists public.login_events (
   id         bigserial primary key,
-  user_id    uuid references public.profiles (id) on delete cascade,
+  user_id    uuid references auth.users (id) on delete cascade,
   email      text,
   user_agent text,
   created_at timestamptz not null default now()
 );
 
 create index if not exists login_events_user_idx on public.login_events (user_id, created_at desc);
+create index if not exists login_events_created_idx on public.login_events (created_at desc);
 
 -- ---------------------------------------------------------------------------
--- 6. Helper functions
+-- 3. Existing public.bookings — additive columns and indexes only
 -- ---------------------------------------------------------------------------
-create or replace function public.is_admin()
+alter table public.bookings
+  add column if not exists user_id uuid references auth.users (id) on delete set null;
+alter table public.bookings
+  add column if not exists notes text;
+
+create index if not exists bookings_user_idx on public.bookings (user_id, created_at desc);
+create index if not exists bookings_slot_idx on public.bookings (salon_id, appointment_date, appointment_time);
+
+-- The site uses exactly three statuses. Only a conflicting old CHECK constraint
+-- is replaced (never the data); a compatible one is left in place.
+do $$
+declare c record;
+begin
+  for c in
+    select con.conname
+    from pg_constraint con
+    join pg_class rel on rel.oid = con.conrelid
+    join pg_namespace ns on ns.oid = rel.relnamespace
+    where ns.nspname = 'public'
+      and rel.relname = 'bookings'
+      and con.contype = 'c'
+      and pg_get_constraintdef(con.oid) ilike '%status%'
+      and pg_get_constraintdef(con.oid) not ilike '%pending%'
+  loop
+    execute format('alter table public.bookings drop constraint %I', c.conname);
+  end loop;
+end
+$$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint con
+    join pg_class rel on rel.oid = con.conrelid
+    join pg_namespace ns on ns.oid = rel.relnamespace
+    where ns.nspname = 'public'
+      and rel.relname = 'bookings'
+      and con.contype = 'c'
+      and pg_get_constraintdef(con.oid) ilike '%pending%'
+  ) then
+    alter table public.bookings
+      add constraint bookings_status_sheelu
+      check (status in ('pending', 'confirmed', 'cancelled')) not valid;
+  end if;
+end
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 4. Helper functions (SECURITY DEFINER so RLS can never recurse)
+-- ---------------------------------------------------------------------------
+create or replace function public.sheelu_role_admin()
 returns boolean
-language sql
-stable
-security definer
-set search_path = public
+language sql stable security definer set search_path = public
 as $$
   select exists (
     select 1 from public.profiles p where p.id = auth.uid() and p.role = 'admin'
   );
 $$;
 
--- Creates a profile row for every new auth user and grants admin role when the
--- e-mail is listed in app_settings.admin_emails.
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
+create or replace function public.sheelu_owns_salon(p_salon uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.salons s where s.id = p_salon and s.owner_id = auth.uid()
+  );
+$$;
+
+create or replace function public.sheelu_can_manage(p_salon uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.sheelu_role_admin() or public.sheelu_owns_salon(p_salon);
+$$;
+
+-- True for the salon owner and for any profile with role = 'admin'.
+create or replace function public.sheelu_is_admin()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.sheelu_role_admin()
+      or exists (select 1 from public.salons s where s.owner_id = auth.uid());
+$$;
+
+-- The salon this website belongs to. Only public fields are exposed.
+create or replace function public.sheelu_salon()
+returns table (id uuid, name text, whatsapp text)
+language sql stable security definer set search_path = public
+as $$
+  select s.id, s.name, s.whatsapp
+  from public.salons s
+  order by (lower(s.name) = 'sheelu new hair') desc, s.created_at asc
+  limit 1;
+$$;
+
+-- Price list of that salon (works for visitors, customers and the owner).
+create or replace function public.sheelu_services()
+returns table (id uuid, name text, price numeric, active boolean)
+language sql stable security definer set search_path = public
+as $$
+  select sv.id, sv.name, sv.price, coalesce(sv.active, true) as active
+  from public.services sv
+  where sv.salon_id = (select s2.id from public.sheelu_salon() s2)
+  order by sv.created_at asc, sv.name asc;
+$$;
+
+-- Times already taken on a date, so the booking form can hide them.
+create or replace function public.sheelu_booked_slots(p_salon uuid, p_date date)
+returns table (slot text)
+language sql stable security definer set search_path = public
+as $$
+  select to_char(b.appointment_time, 'HH24:MI') as slot
+  from public.bookings b
+  where b.salon_id = p_salon
+    and b.appointment_date = p_date
+    and coalesce(b.status, '') <> 'cancelled';
+$$;
+
+-- Records a real sign-in for the signed-in user (called after login).
+create or replace function public.sheelu_record_login(p_user_agent text default null)
+returns void
+language plpgsql security definer set search_path = public
 as $$
 declare
-  admin_list text;
-  assigned_role text := 'customer';
+  v_uid  uuid := auth.uid();
+  v_mail text;
 begin
-  select value into admin_list from public.app_settings where key = 'admin_emails';
-  if admin_list is not null and length(btrim(admin_list)) > 0 then
-    if lower(new.email) = any (
-      string_to_array(lower(regexp_replace(admin_list, '\s', '', 'g')), ',')
-    ) then
-      assigned_role := 'admin';
+  if v_uid is null then
+    return;
+  end if;
+
+  select email into v_mail from public.profiles where id = v_uid;
+
+  insert into public.login_events (user_id, email, user_agent)
+  values (v_uid, v_mail, left(coalesce(p_user_agent, ''), 400));
+
+  update public.profiles set last_login_at = now() where id = v_uid;
+end;
+$$;
+
+-- Creates the salon + the six SHEELU services for the signed-in owner.
+-- Idempotent: existing services (matched by name) are never modified.
+create or replace function public.sheelu_ensure_salon(
+  p_name text default 'SHEELU NEW HAIR',
+  p_whatsapp text default null
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_uid   uuid := auth.uid();
+  v_salon uuid;
+begin
+  if v_uid is null then
+    raise exception 'not authenticated' using errcode = '28000';
+  end if;
+
+  select s.id into v_salon from public.salons s where s.owner_id = v_uid limit 1;
+
+  if v_salon is null then
+    insert into public.salons (owner_id, name, whatsapp)
+    values (
+      v_uid,
+      coalesce(nullif(btrim(p_name), ''), 'SHEELU NEW HAIR'),
+      nullif(regexp_replace(coalesce(p_whatsapp, ''), '[^0-9]', '', 'g'), '')
+    )
+    returning id into v_salon;
+  elsif nullif(regexp_replace(coalesce(p_whatsapp, ''), '[^0-9]', '', 'g'), '') is not null then
+    update public.salons
+      set whatsapp = regexp_replace(p_whatsapp, '[^0-9]', '', 'g')
+      where id = v_salon;
+  end if;
+
+  insert into public.services (salon_id, name, price, active)
+  select v_salon, v.name, v.price, true
+  from (values
+    ('Men''s Haircut', 60::numeric),
+    ('Beard Trim', 30::numeric),
+    ('Men''s Facial', 90::numeric),
+    ('Hair Spa', 90::numeric),
+    ('Head Massage', 50::numeric),
+    ('Extra Services', 20::numeric)
+  ) as v(name, price)
+  where not exists (
+    select 1 from public.services sv
+    where sv.salon_id = v_salon and lower(sv.name) = lower(v.name)
+  );
+
+  return v_salon;
+end;
+$$;
+
+-- Saves the configurable salon WhatsApp number (owner / admin only).
+create or replace function public.sheelu_set_whatsapp(p_salon uuid, p_whatsapp text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_digits text := regexp_replace(coalesce(p_whatsapp, ''), '[^0-9]', '', 'g');
+begin
+  if auth.uid() is null then
+    raise exception 'not authenticated' using errcode = '28000';
+  end if;
+  if not public.sheelu_can_manage(p_salon) then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if length(v_digits) < 10 then
+    raise exception 'invalid whatsapp number' using errcode = '22023';
+  end if;
+
+  update public.salons set whatsapp = v_digits where id = p_salon;
+end;
+$$;
+
+-- Creates an appointment request for the signed-in customer.
+-- Price comes from public.services (never from the browser) and the slot is
+-- rejected if another customer already holds it.
+create or replace function public.sheelu_create_booking(
+  p_service_id uuid,
+  p_date date,
+  p_time time,
+  p_customer_name text,
+  p_phone text,
+  p_notes text default null
+)
+returns public.bookings
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_uid     uuid := auth.uid();
+  v_service public.services;
+  v_booking public.bookings;
+begin
+  if v_uid is null then
+    raise exception 'not authenticated' using errcode = '28000';
+  end if;
+  if p_date is null or p_time is null then
+    raise exception 'date and time are required' using errcode = '22023';
+  end if;
+
+  select * into v_service from public.services where id = p_service_id;
+  if v_service.id is null then
+    raise exception 'service not found' using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1 from public.bookings b
+    where b.salon_id = v_service.salon_id
+      and b.appointment_date = p_date
+      and b.appointment_time = p_time
+      and coalesce(b.status, '') <> 'cancelled'
+  ) then
+    raise exception 'slot already requested' using errcode = '23505';
+  end if;
+
+  insert into public.bookings (
+    salon_id, service_id, customer_name, phone,
+    appointment_date, appointment_time, price, status, user_id, notes
+  )
+  values (
+    v_service.salon_id,
+    v_service.id,
+    coalesce(nullif(btrim(p_customer_name), ''), 'Customer'),
+    regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g'),
+    p_date,
+    p_time,
+    v_service.price,
+    'pending',
+    v_uid,
+    nullif(btrim(coalesce(p_notes, '')), '')
+  )
+  returning * into v_booking;
+
+  return v_booking;
+end;
+$$;
+
+-- Pending / Confirmed / Cancelled. The owner may set any status; a customer may
+-- only cancel their own request.
+create or replace function public.sheelu_set_booking_status(p_booking uuid, p_status text)
+returns public.bookings
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_uid     uuid := auth.uid();
+  v_booking public.bookings;
+begin
+  if v_uid is null then
+    raise exception 'not authenticated' using errcode = '28000';
+  end if;
+  if p_status not in ('pending', 'confirmed', 'cancelled') then
+    raise exception 'invalid status' using errcode = '22023';
+  end if;
+
+  select * into v_booking from public.bookings where id = p_booking;
+  if v_booking.id is null then
+    raise exception 'booking not found' using errcode = '22023';
+  end if;
+
+  if not public.sheelu_can_manage(v_booking.salon_id) then
+    if not (v_booking.user_id = v_uid and p_status = 'cancelled') then
+      raise exception 'not allowed' using errcode = '42501';
     end if;
   end if;
 
-  insert into public.profiles (id, email, full_name, phone, role)
+  update public.bookings
+    set status = p_status
+    where id = p_booking
+    returning * into v_booking;
+
+  return v_booking;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 5. Triggers: profile on sign-up, role escalation protection
+-- ---------------------------------------------------------------------------
+create or replace function public.sheelu_handle_new_user()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, email, full_name, phone)
   values (
     new.id,
     new.email,
     coalesce(nullif(new.raw_user_meta_data ->> 'full_name', ''), 'Customer'),
-    nullif(new.raw_user_meta_data ->> 'phone', ''),
-    assigned_role
+    nullif(regexp_replace(coalesce(new.raw_user_meta_data ->> 'phone', ''), '[^0-9]', '', 'g'), '')
   )
-  on conflict (id) do update set email = excluded.email;
+  on conflict (id) do update
+    set email = excluded.email,
+        full_name = case
+          when excluded.full_name is null or excluded.full_name = 'Customer'
+            then public.profiles.full_name
+          else excluded.full_name
+        end,
+        phone = coalesce(excluded.phone, public.profiles.phone);
 
   return new;
 end;
 $$;
 
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
+drop trigger if exists sheelu_on_auth_user_created on auth.users;
+create trigger sheelu_on_auth_user_created
   after insert on auth.users
-  for each row execute function public.handle_new_user();
+  for each row execute function public.sheelu_handle_new_user();
 
--- Slot availability helper. The booking page calls this to hide taken times.
--- It is security definer on purpose: anonymous visitors only get the list of
--- taken times, never the appointment rows (which RLS keeps private).
-create or replace function public.booked_slots(p_date date)
-returns table (slot text)
-language sql
-security definer
-set search_path = public
-stable
-as $$
-  select to_char(a.appointment_time, 'HH24:MI') as slot
-  from public.appointments a
-  where a.appointment_date = p_date
-    and a.status <> 'cancelled';
-$$;
-
--- Records a successful sign-in. Called by the web app after login.
-create or replace function public.record_login(p_user_agent text default null)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  uid uuid := auth.uid();
-  mail text;
-begin
-  if uid is null then
-    return;
-  end if;
-  select email into mail from public.profiles where id = uid;
-  insert into public.login_events (user_id, email, user_agent)
-  values (uid, mail, left(coalesce(p_user_agent, ''), 400));
-  update public.profiles set last_login_at = now() where id = uid;
-end;
-$$;
-
-create or replace function public.touch_updated_at()
+-- A customer can never promote themselves; the SQL editor / service role can.
+create or replace function public.sheelu_protect_role()
 returns trigger
-language plpgsql
+language plpgsql security definer set search_path = public
 as $$
 begin
-  new.updated_at = now();
-  return new;
-end;
-$$;
-
-drop trigger if exists appointments_touch on public.appointments;
-create trigger appointments_touch
-  before update on public.appointments
-  for each row execute function public.touch_updated_at();
-
--- Customers can edit their own profile but cannot promote themselves.
-create or replace function public.protect_profile_role()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  if new.role is distinct from old.role and not public.is_admin() then
+  if new.role is distinct from old.role
+     and auth.uid() is not null
+     and not public.sheelu_is_admin() then
     new.role := old.role;
   end if;
   return new;
 end;
 $$;
 
-drop trigger if exists profiles_protect_role on public.profiles;
-create trigger profiles_protect_role
+drop trigger if exists sheelu_profiles_protect_role on public.profiles;
+create trigger sheelu_profiles_protect_role
   before update on public.profiles
-  for each row execute function public.protect_profile_role();
+  for each row execute function public.sheelu_protect_role();
 
 -- ---------------------------------------------------------------------------
--- 7. Row Level Security
+-- 6. Row Level Security
 -- ---------------------------------------------------------------------------
-alter table public.profiles      enable row level security;
-alter table public.services      enable row level security;
-alter table public.appointments  enable row level security;
-alter table public.login_events  enable row level security;
-alter table public.app_settings  enable row level security;
+alter table public.profiles     enable row level security;
+alter table public.login_events enable row level security;
+alter table public.bookings     enable row level security;
 
--- profiles: a customer sees/updates only their own row; the owner sees everyone.
 drop policy if exists profiles_select_own on public.profiles;
 create policy profiles_select_own on public.profiles
-  for select using (auth.uid() = id or public.is_admin());
+  for select using (auth.uid() = id or public.sheelu_is_admin());
 
 drop policy if exists profiles_insert_self on public.profiles;
 create policy profiles_insert_self on public.profiles
@@ -258,88 +435,62 @@ create policy profiles_insert_self on public.profiles
 
 drop policy if exists profiles_update_own on public.profiles;
 create policy profiles_update_own on public.profiles
-  for update using (auth.uid() = id or public.is_admin())
-  with check (auth.uid() = id or public.is_admin());
+  for update using (auth.uid() = id or public.sheelu_is_admin())
+  with check (auth.uid() = id or public.sheelu_is_admin());
 
--- services: public price list, only the owner can change it.
-drop policy if exists services_read_all on public.services;
-create policy services_read_all on public.services
-  for select using (true);
-
-drop policy if exists services_admin_write on public.services;
-create policy services_admin_write on public.services
-  for all using (public.is_admin()) with check (public.is_admin());
-
--- appointments: customers create/see their own, owner sees and updates all.
-drop policy if exists appointments_insert_own on public.appointments;
-create policy appointments_insert_own on public.appointments
-  for insert with check (auth.uid() = customer_id);
-
-drop policy if exists appointments_select_own_or_admin on public.appointments;
-create policy appointments_select_own_or_admin on public.appointments
-  for select using (auth.uid() = customer_id or public.is_admin());
-
-drop policy if exists appointments_update_admin on public.appointments;
-create policy appointments_update_admin on public.appointments
-  for update using (public.is_admin()) with check (public.is_admin());
-
-drop policy if exists appointments_cancel_own on public.appointments;
-create policy appointments_cancel_own on public.appointments
-  for update
-  using (auth.uid() = customer_id and status = 'pending')
-  with check (auth.uid() = customer_id and status in ('pending', 'cancelled'));
-
--- login events: owner reads all, the app records the signed-in customer's own.
 drop policy if exists login_events_admin_read on public.login_events;
 create policy login_events_admin_read on public.login_events
-  for select using (public.is_admin());
+  for select using (public.sheelu_is_admin());
 
-drop policy if exists login_events_insert_own on public.login_events;
-create policy login_events_insert_own on public.login_events
-  for insert with check (auth.uid() = user_id);
-
--- settings: readable (WhatsApp number is public info), only the owner can write.
-drop policy if exists settings_read_all on public.app_settings;
-create policy settings_read_all on public.app_settings
-  for select using (true);
-
-drop policy if exists settings_admin_write on public.app_settings;
-create policy settings_admin_write on public.app_settings
-  for all using (public.is_admin()) with check (public.is_admin());
+-- Bookings are written only through the security-definer RPCs above, so no
+-- INSERT/UPDATE policy is needed: a customer can read their own rows, the owner
+-- can read every row of the salon.
+drop policy if exists bookings_select_own_or_manager on public.bookings;
+create policy bookings_select_own_or_manager on public.bookings
+  for select using (auth.uid() = user_id or public.sheelu_can_manage(salon_id));
 
 -- ---------------------------------------------------------------------------
--- 8. Grants
+-- 7. Grants
 -- ---------------------------------------------------------------------------
 grant usage on schema public to anon, authenticated;
-grant select on public.services, public.app_settings to anon, authenticated;
+
+grant select on public.bookings to authenticated;
 grant select, insert, update on public.profiles to authenticated;
-grant select, insert, update on public.appointments to authenticated;
-grant select, insert on public.login_events to authenticated;
-grant execute on function public.is_admin() to anon, authenticated;
-grant execute on function public.record_login(text) to authenticated;
-grant execute on function public.booked_slots(date) to anon, authenticated;
+grant select on public.login_events to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+
+grant execute on function public.sheelu_salon() to anon, authenticated;
+grant execute on function public.sheelu_services() to anon, authenticated;
+grant execute on function public.sheelu_booked_slots(uuid, date) to anon, authenticated;
+grant execute on function public.sheelu_is_admin() to authenticated;
+grant execute on function public.sheelu_role_admin() to authenticated;
+grant execute on function public.sheelu_owns_salon(uuid) to authenticated;
+grant execute on function public.sheelu_can_manage(uuid) to authenticated;
+grant execute on function public.sheelu_record_login(text) to authenticated;
+grant execute on function public.sheelu_ensure_salon(text, text) to authenticated;
+grant execute on function public.sheelu_set_whatsapp(uuid, text) to authenticated;
+grant execute on function public.sheelu_create_booking(uuid, date, time, text, text, text) to authenticated;
+grant execute on function public.sheelu_set_booking_status(uuid, text) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- 9. OWNER BOOTSTRAP — do this after registering the salon owner account
+-- 8. Backfill profiles for accounts created before this migration
 -- ---------------------------------------------------------------------------
--- 1) Register the owner account on the website (e.g. owner@sheelunewhair.com).
--- 2) Put that e-mail in the setting below (comma-separate several owners):
+insert into public.profiles (id, email, full_name, phone)
+select
+  u.id,
+  u.email,
+  coalesce(nullif(u.raw_user_meta_data ->> 'full_name', ''), 'Customer'),
+  nullif(regexp_replace(coalesce(u.raw_user_meta_data ->> 'phone', ''), '[^0-9]', '', 'g'), '')
+from auth.users u
+on conflict (id) do nothing;
+
+-- ---------------------------------------------------------------------------
+-- 9. Owner bootstrap
 --
---    update public.app_settings
---       set value = 'owner@sheelunewhair.com', updated_at = now()
---     where key = 'admin_emails';
+-- No SQL is required: register on the website, open /admin and press
+-- "Set up my salon & price list". That creates the salon owned by your account
+-- (and unlocks the dashboard) with the six services above.
 --
--- 3) Promote the account that already exists:
---
---    update public.profiles
---       set role = 'admin'
---     where lower(email) = 'owner@sheelunewhair.com';
---
--- 4) Set the salon WhatsApp number in international format (no + or spaces):
---
---    update public.app_settings
---       set value = '919876543210', updated_at = now()
---     where key = 'whatsapp_number';
---
--- The same values can be edited later from Admin → Settings inside the website.
--- ============================================================================
+-- Optional, to mark an existing account as admin without the salon row:
+--   update public.profiles set role = 'admin' where lower(email) = 'owner@example.com';
+-- ---------------------------------------------------------------------------
