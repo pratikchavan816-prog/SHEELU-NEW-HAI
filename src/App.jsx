@@ -7,7 +7,11 @@ import Booking from './pages/Booking.jsx';
 import Login from './pages/Login.jsx';
 import Register from './pages/Register.jsx';
 import Account from './pages/Account.jsx';
-import Admin from './pages/Admin.jsx';
+import Owner from './pages/Owner.jsx';
+import SuperAdmin from './pages/SuperAdmin.jsx';
+import Salons from './pages/Salons.jsx';
+import SalonDetail from './pages/SalonDetail.jsx';
+import Install from './pages/Install.jsx';
 import Setup from './pages/Setup.jsx';
 import DatabaseSetup from './pages/DatabaseSetup.jsx';
 import NotFound from './pages/NotFound.jsx';
@@ -18,6 +22,8 @@ export default function App() {
       <Route element={<Layout />}>
         <Route index element={<Home />} />
         <Route path="services" element={<Services />} />
+        <Route path="salons" element={<Salons />} />
+        <Route path="salons/:salonId" element={<SalonDetail />} />
         <Route path="book" element={<Booking />} />
         <Route path="login" element={<Login />} />
         <Route path="register" element={<Register />} />
@@ -29,14 +35,25 @@ export default function App() {
             </RequireAuth>
           }
         />
+        {/* Salon owner dashboard (owner or assigned backup owner). */}
         <Route
-          path="admin"
+          path="owner"
           element={
-            <RequireAuth admin>
-              <Admin />
+            <RequireAuth>
+              <Owner />
             </RequireAuth>
           }
         />
+        {/* Platform Super Admin dashboard; the page itself enforces the role. */}
+        <Route
+          path="admin"
+          element={
+            <RequireAuth>
+              <SuperAdmin />
+            </RequireAuth>
+          }
+        />
+        <Route path="install" element={<Install />} />
         <Route path="setup" element={<Setup />} />
         <Route path="setup/database" element={<DatabaseSetup />} />
         <Route path="*" element={<NotFound />} />

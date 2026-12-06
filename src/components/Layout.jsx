@@ -46,7 +46,9 @@ function LangToggle() {
 
 export default function Layout() {
   const { t, lang } = useI18n();
-  const { configured, user, isAdmin, profile, signOut, salonWhatsApp, config } = useApp();
+  const { configured, user, isAdmin, me, profile, signOut, salonWhatsApp, config } = useApp();
+  const isSuper = Boolean(me?.isSuper || me?.role === 'super_admin');
+  const isOwner = Boolean(me?.salonId || (me?.backupSalonIds && me.backupSalonIds.length));
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
 
@@ -59,10 +61,13 @@ export default function Layout() {
   const links = [
     { to: '/', label: t('nav.home'), end: true },
     { to: '/services', label: t('nav.services') },
+    { to: '/salons', label: t('nav.salons') },
     { to: '/book', label: t('nav.book') },
   ];
   if (user) links.push({ to: '/account', label: t('nav.account') });
-  if (isAdmin) links.push({ to: '/admin', label: t('nav.admin') });
+  if (user && (isOwner || isAdmin)) links.push({ to: '/owner', label: t('nav.owner') });
+  if (isSuper) links.push({ to: '/admin', label: t('nav.admin') });
+  links.push({ to: '/install', label: t('nav.install') });
 
   return (
     <>
@@ -183,7 +188,13 @@ export default function Layout() {
                   <Link to="/services">{t('nav.services')}</Link>
                 </li>
                 <li>
+                  <Link to="/salons">{t('nav.salons')}</Link>
+                </li>
+                <li>
                   <Link to="/book">{t('nav.book')}</Link>
+                </li>
+                <li>
+                  <Link to="/install">{t('nav.install')}</Link>
                 </li>
                 <li>
                   <Link to="/setup">{t('config.bannerCta')}</Link>
