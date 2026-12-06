@@ -227,9 +227,8 @@ export const translations = {
     'admin.emptyFilter': 'No appointments with this status.',
     'admin.notAuthorized.title': 'Owner access only',
     'admin.notAuthorized.body':
-      'Your account is signed in as a customer. To open the dashboard, promote this email to the admin role in Supabase.',
-    'admin.notAuthorized.step1': 'Run in the Supabase SQL Editor:',
-    'admin.notAuthorized.step2': 'Then logout and login again to refresh the session.',
+      'A salon already exists in this database and it belongs to another account. Sign in with the account that created the salon to open the dashboard.',
+    'admin.notAuthorized.signedInAs': 'You are signed in as',
     'admin.customers.name': 'Name',
     'admin.customers.email': 'Email',
     'admin.customers.phone': 'Mobile',
@@ -292,6 +291,22 @@ export const translations = {
     'admin.updateFailed': 'Could not update the status.',
     'admin.updated': 'Status updated.',
     'admin.notConfigured': 'Supabase is not connected yet, so the dashboard has no data to show.',
+    'admin.setup.title': 'Set up your salon',
+    'admin.setup.body':
+      'This account is not linked to a salon yet. Create the SHEELU NEW HAIR salon row and its price list to switch booking on; the dashboard then fills with live data.',
+    'admin.setup.nameLabel': 'Salon name',
+    'admin.setup.cta': 'Create salon & price list',
+    'admin.setup.failed': 'Could not create the salon. Please try again.',
+    'admin.setup.priceListNote':
+      'The six services (Haircut ₹60, Beard Trim ₹30, Facial ₹90, Hair Spa ₹90, Head Massage ₹50, Extra ₹20) are added automatically. Services that already exist are never changed.',
+    'book.errorTaken': 'That time was just requested by another customer. Please pick another slot.',
+    'book.errorSession': 'Your session expired. Please login again and retry.',
+    'book.priceListMissing':
+      'The price list is not in the database yet. Open the owner dashboard and create the salon to enable booking.',
+    'account.reference': 'Reference',
+    'account.errorLoad': 'Could not load your appointments.',
+    'account.errorSave': 'Could not save your profile.',
+    'account.cancelFailed': 'Could not cancel this request.',
 
     'status.pending': 'Pending',
     'status.confirmed': 'Confirmed',
@@ -554,9 +569,8 @@ export const translations = {
     'admin.emptyFilter': 'इस स्टेटस की कोई अपॉइंटमेंट नहीं।',
     'admin.notAuthorized.title': 'सिर्फ़ मालिक के लिए',
     'admin.notAuthorized.body':
-      'आपका अकाउंट ग्राहक के रूप में लॉगिन है। डैशबोर्ड खोलने के लिए सुपाबेस में इस ईमेल को admin रोल दें।',
-    'admin.notAuthorized.step1': 'सुपाबेस SQL Editor में चलाएँ:',
-    'admin.notAuthorized.step2': 'फिर लॉगआउट करके दोबारा लॉगिन करें।',
+      'इस डेटाबेस में सैलून पहले से मौजूद है और वह किसी दूसरे अकाउंट का है। डैशबोर्ड खोलने के लिए उसी अकाउंट से लॉगिन करें जिससे सैलून बना था।',
+    'admin.notAuthorized.signedInAs': 'आप इस अकाउंट से लॉगिन हैं',
     'admin.customers.name': 'नाम',
     'admin.customers.email': 'ईमेल',
     'admin.customers.phone': 'मोबाइल',
@@ -619,6 +633,22 @@ export const translations = {
     'admin.updateFailed': 'स्टेटस अपडेट नहीं हो सका।',
     'admin.updated': 'स्टेटस अपडेट हो गया।',
     'admin.notConfigured': 'सुपाबेस नहीं जुड़ा है, इसलिए डैशबोर्ड में दिखाने के लिए डेटा नहीं है।',
+    'admin.setup.title': 'अपना सैलून सेट करें',
+    'admin.setup.body':
+      'यह अकाउंट अभी किसी सैलून से जुड़ा नहीं है। बुकिंग चालू करने के लिए SHEELU NEW HAIR का सैलून रिकॉर्ड और उसकी प्राइस लिस्ट बनाएँ; इसके बाद डैशबोर्ड में लाइव डेटा दिखेगा।',
+    'admin.setup.nameLabel': 'सैलून का नाम',
+    'admin.setup.cta': 'सैलून और प्राइस लिस्ट बनाएँ',
+    'admin.setup.failed': 'सैलून नहीं बन सका। कृपया दोबारा कोशिश करें।',
+    'admin.setup.priceListNote':
+      'छह सेवाएँ (हेयरकट ₹60, दाढ़ी ट्रिम ₹30, फ़ेशियल ₹90, हेयर स्पा ₹90, हेड मसाज ₹50, एक्स्ट्रा ₹20) अपने आप जुड़ जाती हैं। पहले से मौजूद सेवाओं में कोई बदलाव नहीं होता।',
+    'book.errorTaken': 'यह समय अभी किसी दूसरे ग्राहक ने चुना है। कृपया दूसरा स्लॉट चुनें।',
+    'book.errorSession': 'आपका सेशन खत्म हो गया। कृपया दोबारा लॉगिन करके कोशिश करें।',
+    'book.priceListMissing':
+      'प्राइस लिस्ट अभी डेटाबेस में नहीं है। बुकिंग चालू करने के लिए मालिक डैशबोर्ड में सैलून बनाएँ।',
+    'account.reference': 'रेफ़रेंस',
+    'account.errorLoad': 'आपकी अपॉइंटमेंट लोड नहीं हो सकीं।',
+    'account.errorSave': 'आपकी प्रोफ़ाइल सेव नहीं हो सकी।',
+    'account.cancelFailed': 'यह रिक्वेस्ट रद्द नहीं हो सकी।',
 
     'status.pending': 'Pending',
     'status.confirmed': 'Confirmed',
