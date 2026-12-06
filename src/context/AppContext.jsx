@@ -7,6 +7,7 @@ import {
   fetchProfile,
   fetchSalon,
   isMissingSchemaError,
+  mapPriceList,
   recordLogin,
 } from '../lib/api.js';
 
@@ -70,6 +71,10 @@ export function AppProvider({ children }) {
       return salonRow;
     } catch (error) {
       if (isMissingSchemaError(error)) setSchemaMissing(true);
+      // The published catalogue still shows every price (no database ids), so
+      // visitors can read the menu while the live list is unavailable. Booking
+      // stays disabled because no service has a database id yet.
+      setServices((current) => (current.length ? current : mapPriceList([])));
       return null;
     }
   }, [supabase]);
