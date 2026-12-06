@@ -196,6 +196,35 @@ export default function Admin() {
     );
   }
 
+  // Shown to any signed-in account that does not own the salon. Used both when
+  // the salon is owned by someone else and when a published price list proves
+  // the salon already exists, so a customer can never create a duplicate one.
+  const ownerOnlyCard = (
+    <div className="container section--tight">
+      <div className="card">
+        <h1>{t('admin.notAuthorized.title')}</h1>
+        <p className="lead">{t('admin.notAuthorized.body')}</p>
+        <p className="help">
+          {t('admin.notAuthorized.signedInAs')} <strong>{profile?.email || user?.email}</strong>
+        </p>
+        <div className="btn-row mt-2">
+          <Link className="btn btn-gold" to="/account">
+            {t('nav.account')}
+          </Link>
+          <Link className="btn btn-outline" to="/">
+            {t('nav.home')}
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+
+  // The salon row and its price list are public, so a non-empty price list means
+  // the salon is already set up. Offer the setup form only when it truly is not.
+  if (!salon && services.length > 0) {
+    return ownerOnlyCard;
+  }
+
   // No salon row yet: the signed-in owner creates it (and the price list) here.
   if (!salon) {
     return (
@@ -251,25 +280,7 @@ export default function Admin() {
 
   // A salon exists but belongs to another account.
   if (!isAdmin) {
-    return (
-      <div className="container section--tight">
-        <div className="card">
-          <h1>{t('admin.notAuthorized.title')}</h1>
-          <p className="lead">{t('admin.notAuthorized.body')}</p>
-          <p className="help">
-            {t('admin.notAuthorized.signedInAs')} <strong>{profile?.email || user?.email}</strong>
-          </p>
-          <div className="btn-row mt-2">
-            <Link className="btn btn-gold" to="/account">
-              {t('nav.account')}
-            </Link>
-            <Link className="btn btn-outline" to="/">
-              {t('nav.home')}
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
+    return ownerOnlyCard;
   }
 
   /* ----------------------------------------------------------- dashboard */
