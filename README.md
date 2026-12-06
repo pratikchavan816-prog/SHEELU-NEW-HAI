@@ -5,10 +5,10 @@ database**, English/Hindi language switch, appointment requests and an owner
 dashboard. Black / dark navy / charcoal / gold theme, responsive on Android phones
 and desktop.
 
-> **Nothing is faked.** Registration, login, appointments, booking statuses and the
-> customer/login lists in the owner dashboard are all Supabase Auth + Postgres.
-> When Supabase is not configured, the app says so and shows the exact steps instead
-> of pretending to work.
+> **Nothing is faked.** Registration, login, appointment requests, booking statuses
+> and the customer/login lists in the owner dashboard are all Supabase Auth +
+> Postgres. When Supabase is not configured, or the migration below has not been
+> run, the app says so and shows the exact steps instead of pretending to work.
 
 ---
 
@@ -19,73 +19,85 @@ and desktop.
 | Premium masculine black / navy / charcoal / gold theme | `src/styles.css` |
 | English ⇄ हिन्दी switch (persisted) | `src/i18n.jsx`, header button |
 | Customer registration + login (real Supabase Auth) | `src/pages/Register.jsx`, `src/pages/Login.jsx` |
-| Services & prices (₹60 / ₹30 / ₹90 / ₹90 / ₹50 / ₹20) | `src/lib/salon.js`, `supabase/schema.sql` (seeded) |
-| Appointment request: service + date + time | `src/pages/Booking.jsx` |
+| Services & prices (₹60 / ₹30 / ₹90 / ₹90 / ₹50 / ₹20) | `src/lib/salon.js`, `public.services` (seeded by the migration) |
+| Appointment request: service + date + time | `src/pages/Booking.jsx` → `sheelu_create_booking()` |
 | Owner dashboard | `src/pages/Admin.jsx` (`/admin`) |
-| Customer registrations + login information | `/admin` → Customers & logins, Login activity |
-| All bookings with name / service / date / time / status | `/admin` → Appointment requests |
-| Pending / Confirmed / Cancelled status control | `/admin` status selector (RLS-protected) |
-| WhatsApp messaging with configurable salon number | `/admin` → Salon settings, plus per-booking WhatsApp buttons |
+| Customer registrations + login information | `/admin` → Customers, Login activity (`profiles`, `login_events`) |
+| All appointment requests with name / service / date / time / status | `/admin` → Appointments (`public.bookings`) |
+| Pending / Confirmed / Cancelled status control | `/admin` status selector → `sheelu_set_booking_status()` |
+| WhatsApp messaging with configurable salon number | `/admin` → Salon settings (`salons.whatsapp`), plus per-booking WhatsApp buttons |
 | Supabase for auth + database (no Netlify) | `src/lib/supabaseClient.js`, `supabase/schema.sql` |
 | Free-tier friendly | Supabase Free + AppJet hosting; no paid services used |
 
 Pages: `/` home · `/services` · `/book` · `/register` · `/login` · `/account` ·
-`/admin` (owner only) · `/setup` (configuration guide).
+`/admin` (owner) · `/setup` (configuration guide).
 
 ---
 
-## 2. Configuration (required before login/booking go live)
+## 2. Configuration
 
-The app reads its public configuration at runtime from `GET /api/config`, so the
-same build works everywhere and no key is hard-coded.
+The app reads its public configuration at runtime from `GET /api/config`, so the same
+build works everywhere and no key is hard-coded.
 
 ### 2.1 Supabase project
 
-1. Create a free project at <https://supabase.com>.
-2. **Project Settings → API**: copy the **Project URL** and the **anon public key**.
-3. Add them as environment variables of this app (Settings → Environment variables,
-   or a local `.env` for development — see `.env.example`):
+1. Connect a Supabase project (Settings → Supabase) or add these variables in
+   Settings → Environment variables (see `.env.example` for local development):
 
    | Variable | Value |
    | --- | --- |
    | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
    | `SUPABASE_ANON_KEY` | the **anon public** key (never the service role key) |
 
-4. **SQL Editor → New query**: paste all of `supabase/schema.sql` and run it.
-   It creates `profiles`, `services` (with the six prices), `appointments`,
-   `login_events`, `app_settings`, all Row Level Security policies, the
-   sign-up → profile trigger and the `booked_slots` / `record_login` functions.
+2. Run `supabase/schema.sql` once in that project (Supabase Dashboard → SQL Editor).
 
-### 2.2 Owner (admin) account
+### 2.2 What the migration does (and does not do)
 
-The first person who registers becomes a **customer**. To make an account the owner:
+The connected database is the existing **slotkaro** schema, which already has
+`public.salons`, `public.services` and `public.bookings`. `supabase/schema.sql` is an
+**additive, idempotent** migration: it never drops a table, deletes a row or changes
+an existing price, and running it twice is safe.
 
-1. Register normally in the app (for example with the salon's own email), then
-2. In Supabase SQL Editor run:
+| Object | Change |
+| --- | --- |
+| `public.profiles` | **created** — one row per auth user (name, phone, `role`, `created_at`, `last_login_at`) |
+| `public.login_events` | **created** — one row per real sign-in (email, user agent, time) |
+| `public.bookings` | `user_id` + `notes` columns added (nullable), slot index, three-status CHECK |
+| `public.salons` / `public.services` | untouched; read through RPCs, written by the owner only |
+| RPCs | `sheelu_salon`, `sheelu_services`, `sheelu_booked_slots`, `sheelu_create_booking`, `sheelu_set_booking_status`, `sheelu_record_login`, `sheelu_ensure_salon`, `sheelu_set_whatsapp`, `sheelu_is_admin` |
+| Triggers | sign-up → profile row, role-escalation protection |
+| RLS | enabled on `profiles`, `login_events`, `bookings` with explicit policies |
 
-   ```sql
-   update public.profiles set role = 'admin' where email = 'owner@example.com';
-   ```
+All writes go through `SECURITY DEFINER` functions, so a browser can never insert a
+booking with a forged price, confirm its own appointment or read another customer's
+data. The booking price always comes from `public.services`.
 
-Alternatively set the owner email(s) **before** registration in
-`public.app_settings` (`key = 'admin_emails'`, `value = 'owner@example.com'`), and
-the sign-up trigger assigns the admin role automatically. The owner dashboard lives
-at `/admin` and is protected by role checks in the UI **and** by RLS in the database.
+### 2.3 Owner (admin) account — no SQL needed
 
-### 2.3 WhatsApp salon number
+The salon row cannot exist before an owner does, so the migration does not seed it:
 
-Two ways, both real:
+1. Register on the website with the salon's own email.
+2. Open `/admin` and press **Create salon & price list**.
 
-* **Owner dashboard → Salon settings → Salon WhatsApp number** — saved to the
-  `app_settings` table (`whatsapp_number`) and used immediately. Preferred.
-* Or the `SALON_WHATSAPP_NUMBER` environment variable as a default
-  (international format, digits only, e.g. `919876543210`).
+That calls `sheelu_ensure_salon()`, which creates the salon owned by your account
+plus the six services, and unlocks the dashboard. Anyone who owns a salon, or whose
+profile has `role = 'admin'`, is an owner; every other account is a customer.
+Optional manual alternative:
 
-The number drives every `wa.me` link. Messaging opens WhatsApp with the appointment
-message pre-filled for the customer/owner to send — there is no paid WhatsApp API,
-so delivery is done by the person tapping send (free tier friendly).
+```sql
+update public.profiles set role = 'admin' where lower(email) = 'owner@example.com';
+```
 
-### 2.4 Optional variables
+### 2.4 WhatsApp salon number
+
+**Owner dashboard → Salon settings → Salon WhatsApp number** (saved to
+`salons.whatsapp` through `sheelu_set_whatsapp`, owner-only) — or the
+`SALON_WHATSAPP_NUMBER` environment variable as a default. Digits only, international
+format, e.g. `919876543210`. The number drives every `wa.me` link: messaging opens
+WhatsApp with the appointment message pre-filled and the person taps send, so no paid
+WhatsApp API is required.
+
+### 2.5 Optional variables
 
 | Variable | Purpose |
 | --- | --- |
@@ -114,44 +126,47 @@ npm test
 ```
 
 They cover the price list, Hindi/English dictionary coverage, WhatsApp link and
-message generation, phone normalisation, status mapping, the config endpoint and
-the presence of every table/RLS policy/status constraint in `supabase/schema.sql`.
+message generation, phone normalisation, status mapping, the config endpoint and the
+migration contract (no duplicate tables, RLS, RPCs, three statuses).
 
 ---
 
 ## 4. How the data model works
 
-* `profiles` — one row per auth user, created by the `on_auth_user_created` trigger
-  from the registration metadata (name + phone). Holds `role` (`customer`/`admin`),
-  `created_at` (registration time) and `last_login_at`.
-* `login_events` — one row per real sign-in, written by the `record_login()` RPC from
-  the browser after Supabase authenticates. This is the "login information" the
-  owner sees (time + email + user agent). Sign-in times are also stored on
-  `profiles.last_login_at`.
-* `appointments` — one row per request: customer name/phone, service, price, date,
-  time, notes and `status` (`pending` → `confirmed` / `cancelled`).
-* `app_settings` — salon-wide settings (`whatsapp_number`, `admin_emails`).
+* `salons` — the shop row: `name`, `whatsapp`, `owner_id`. Read by visitors through
+  `sheelu_salon()`; the owner is the account in `owner_id`.
+* `services` — the price list (`name`, `price`, `active`) for that salon, created by
+  `sheelu_ensure_salon()` with the six SHEELU prices.
+* `bookings` — one row per appointment request: customer name/phone, `service_id`,
+  price captured from the database, `appointment_date`, `appointment_time`, `notes`,
+  `user_id` (the signed-in customer) and `status` (`pending` → `confirmed` /
+  `cancelled`).
+* `profiles` — one row per auth user, created by the `sheelu_handle_new_user` trigger
+  from the registration metadata. Holds `role`, `created_at` (registration time) and
+  `last_login_at`.
+* `login_events` — one row per real sign-in written by `sheelu_record_login()` after
+  Supabase authenticates. This is the login information the owner sees.
 
-RLS summary: a customer can read/update only their own profile, read/create their
-own appointments and cancel (never confirm) them; admins can read every profile,
-every appointment and every login event and can change any status. `services` and
-`app_settings` are readable by everyone and writable by admins only.
+RLS summary: a customer reads/updates only their own profile, reads only their own
+bookings and may only cancel them; the salon owner reads every profile, login event
+and booking of the salon and may set any status. `services` and the salon row are
+readable by visitors, writable only by the owner.
 
 ---
 
 ## 5. Deployment
 
-The repo includes a `Dockerfile` (Node Alpine, non-root, `PORT` from the platform,
-serves `dist/` + `/api`). Set the deployment port to **3000**, add
-`SUPABASE_URL` and `SUPABASE_ANON_KEY` to the app environment, deploy, then register
-the owner account and promote it to `admin` as described in §2.2.
+The repo includes a `Dockerfile` (Node Alpine, non-root, platform `PORT`, serves
+`dist/` + `/api`). Port **3000**, variables `SUPABASE_URL` and `SUPABASE_ANON_KEY`,
+then run `supabase/schema.sql` once and create the salon from `/admin` (§2.3).
 
 ---
 
 ## 6. Still needs your input
 
-1. `SUPABASE_URL` + `SUPABASE_ANON_KEY` in the app environment (see §2.1).
-2. `supabase/schema.sql` executed once in that Supabase project.
-3. The salon's real WhatsApp number (dashboard setting or env var).
-4. The owner account promoted to `role = 'admin'` (§2.2).
-5. Optional: real phone/address/map values, and a logo/photos if you want them added.
+1. `supabase/schema.sql` executed once in the connected project (review link is
+   prepared for you).
+2. The salon row + price list, created by pressing the setup button on `/admin` with
+   the owner account (§2.3).
+3. The salon's real WhatsApp number (§2.4).
+4. Optional: real phone/address/map values, and a logo/photos if you want them added.
