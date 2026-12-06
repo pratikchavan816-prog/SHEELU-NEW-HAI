@@ -188,7 +188,7 @@ export default function Account() {
                 <div className="booking-card-head">
                   <strong>{item.service_name}</strong>
                   <span className={`status-chip status-${statusKey(item.status)}`}>
-                    {t(`status.${statusKey(item.status)}`)}
+                    {t(statusLabelKey(item.status))}
                   </span>
                 </div>
                 <p className="booking-meta">
@@ -235,7 +235,7 @@ export default function Account() {
                 <div className="booking-card-head">
                   <strong>{item.service_name}</strong>
                   <span className={`status-chip status-${statusKey(item.status)}`}>
-                    {t(`status.${statusKey(item.status)}`)}
+                    {t(statusLabelKey(item.status))}
                   </span>
                 </div>
                 <p className="booking-meta">
