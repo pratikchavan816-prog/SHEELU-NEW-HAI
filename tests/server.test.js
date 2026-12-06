@@ -69,9 +69,16 @@ test('Supabase auth errors map to translatable keys', () => {
   assert.equal(authErrorKey(null), 'auth.err.generic');
 });
 
-test('schema.sql defines real tables, RLS and the three booking statuses', () => {
+test('schema.sql is an additive migration over the existing slotkaro tables', () => {
   const schema = readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8');
-  for (const table of ['profiles', 'services', 'appointments', 'login_events', 'app_settings']) {
+
+  // The connected project already has salons/services/bookings: the migration must
+  // extend them instead of duplicating them, and only create what is missing.
+  assert.ok(
+    !/create table if not exists public\.(salons|services|bookings)/.test(schema),
+    'migration must not recreate the existing salons/services/bookings tables'
+  );
+  for (const table of ['profiles', 'login_events']) {
     assert.ok(
       schema.includes(`create table if not exists public.${table}`),
       `schema is missing table ${table}`
@@ -81,13 +88,42 @@ test('schema.sql defines real tables, RLS and the three booking statuses', () =>
       `RLS missing on ${table}`
     );
   }
-  assert.ok(schema.includes("check (status in ('pending', 'confirmed', 'cancelled'))"));
-  for (const fn of ['is_admin', 'handle_new_user', 'record_login', 'booked_slots']) {
+
+  // Additive columns + the three booking statuses on the existing bookings table.
+  assert.ok(schema.includes('add column if not exists user_id uuid'), 'bookings.user_id is not added');
+  assert.ok(
+    /alter table public\.bookings[\s\S]{0,200}check \(status in \('pending', 'confirmed', 'cancelled'\)\)/.test(schema),
+    'bookings.status is not constrained to the three statuses'
+  );
+  assert.ok(
+    /alter table public\.bookings\s+enable row level security/.test(schema),
+    'RLS missing on bookings'
+  );
+
+  for (const fn of [
+    'sheelu_is_admin',
+    'sheelu_handle_new_user',
+    'sheelu_record_login',
+    'sheelu_booked_slots',
+    'sheelu_create_booking',
+    'sheelu_set_booking_status',
+    'sheelu_ensure_salon',
+    'sheelu_set_whatsapp',
+    'sheelu_salon',
+    'sheelu_services',
+  ]) {
     assert.ok(
       schema.includes(`create or replace function public.${fn}`),
       `schema is missing function ${fn}`
     );
   }
-  assert.ok(schema.includes('create trigger on_auth_user_created'));
-  assert.ok(schema.includes('grant execute on function public.booked_slots(date) to anon, authenticated'));
+  assert.ok(schema.includes('create trigger sheelu_on_auth_user_created'));
+  assert.ok(
+    schema.includes('grant execute on function public.sheelu_booked_slots(uuid, date) to anon, authenticated')
+  );
+  assert.ok(
+    schema.includes('grant execute on function public.sheelu_create_booking(uuid, date, time, text, text, text) to authenticated')
+  );
+  // Owner-only writes: the client never inserts into bookings directly.
+  assert.ok(/create policy[\s\S]{0,120}on public\.bookings/.test(schema), 'bookings policies are missing');
 });
