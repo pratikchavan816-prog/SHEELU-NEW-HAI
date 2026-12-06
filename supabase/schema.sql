@@ -1963,3 +1963,60 @@ begin
 end;
 $$;
 
+-- ============================================================================
+-- 19. WhatsApp Cloud API event log (written by the app server only)
+-- The Node server inserts here with the service-role key after verifying Meta's
+-- signature, so any delivery status shown in the UI comes from a real provider
+-- event. No browser role can read or write this table directly.
+-- ============================================================================
+create table if not exists public.whatsapp_events (
+  id uuid primary key default gen_random_uuid(),
+  direction text not null default 'inbound',
+  event_type text,
+  wa_message_id text,
+  from_phone text,
+  to_phone text,
+  booking_id uuid references public.bookings (id) on delete set null,
+  salon_id uuid references public.salons (id) on delete set null,
+  status text,
+  error text,
+  payload jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists whatsapp_events_created_idx on public.whatsapp_events (created_at desc);
+
+alter table public.whatsapp_events enable row level security;
+
+comment on table public.whatsapp_events is
+  'Verified WhatsApp Cloud API delivery and inbound events, written by the app server only.';
+
+-- Owner/super-admin read model for their own delivery evidence.
+create or replace function public.sheelu_whatsapp_events(p_salon uuid, p_limit int default 50)
+returns setof jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if not (public.sheelu_is_super() or public.sheelu_can_manage(p_salon)) then
+    raise exception 'not_authorized' using errcode = '42501';
+  end if;
+  return query
+    select jsonb_build_object(
+      'id', e.id,
+      'direction', e.direction,
+      'eventType', e.event_type,
+      'status', e.status,
+      'error', e.error,
+      'phone', coalesce(e.from_phone, e.to_phone),
+      'bookingId', e.booking_id,
+      'createdAt', e.created_at
+    )
+    from public.whatsapp_events e
+    where e.salon_id = p_salon
+    order by e.created_at desc
+    limit greatest(1, least(coalesce(p_limit, 50), 200));
+end;
+$$;
+
+revoke all on function public.sheelu_whatsapp_events(uuid, int) from public;
+grant execute on function public.sheelu_whatsapp_events(uuid, int) to authenticated;
+
+
