@@ -1,4 +1,4 @@
-import { FALLBACK_SERVICES } from './salon.js';
+import { FALLBACK_SERVICES, SERVICE_ALIASES } from './salon.js';
 
 /**
  * Data access for SHEELU NEW HAIR.
@@ -65,27 +65,41 @@ export async function saveWhatsApp(supabase, salonId, whatsapp) {
  * the six SHEELU services (English + Hindi copy, durations) and always shows the
  * price stored in the database when a matching row exists.
  */
+/** Service names are compared with punctuation and case removed. */
+const nameKey = (value) => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+
 export function mapPriceList(rows = []) {
-  const byName = new Map();
-  for (const row of rows) {
-    byName.set(String(row.name || '').trim().toLowerCase(), row);
+  const index = new Map();
+  for (const catalog of FALLBACK_SERVICES) {
+    for (const name of [catalog.name_en, ...(SERVICE_ALIASES[catalog.slug] || [])]) {
+      index.set(nameKey(name), catalog);
+    }
   }
 
-  const used = new Set();
+  const live = new Map();
+  const extras = [];
+  for (const row of rows) {
+    const catalog = index.get(nameKey(row.name));
+    if (catalog && !live.has(catalog.slug)) live.set(catalog.slug, row);
+    else extras.push(row);
+  }
+
   const merged = FALLBACK_SERVICES.map((catalog) => {
-    const row = byName.get(catalog.name_en.toLowerCase());
-    if (row) used.add(row.id);
+    const row = live.get(catalog.slug);
     return {
       ...catalog,
       dbId: row ? row.id : null,
       inDb: Boolean(row),
       active: row ? row.active !== false : false,
+      published: true,
       price_inr: row ? Number(row.price) : catalog.price_inr,
     };
   });
 
-  for (const row of rows) {
-    if (used.has(row.id)) continue;
+  // Rows that are not part of the SHEELU price list (leftovers from the previous
+  // app in this database) stay stored so old bookings keep their service
+  // reference, but they are not offered on the website.
+  for (const row of extras) {
     merged.push({
       slug: `db-${row.id}`,
       name_en: row.name,
@@ -98,6 +112,7 @@ export function mapPriceList(rows = []) {
       dbId: row.id,
       inDb: true,
       active: row.active !== false,
+      published: false,
     });
   }
 
