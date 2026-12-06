@@ -91,6 +91,21 @@ export default function DatabaseSetup() {
     window.setTimeout(() => setCopyState('idle'), 8000);
   }, [sql]);
 
+  // Build the file inside the page from the SQL that is already loaded, so
+  // downloading never navigates the document away from the setup steps.
+  const download = useCallback(() => {
+    if (!sql) return;
+    const blob = new Blob([sql], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'schema.sql';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }, [sql]);
+
   const steps = [
     { title: t('db.step1.title'), body: t('db.step1.body') },
     { title: t('db.step2.title'), body: t('db.step2.body') },
@@ -137,9 +152,9 @@ export default function DatabaseSetup() {
                 <button type="button" className="btn btn-outline" onClick={copy} disabled={!sql}>
                   {t('db.copy')}
                 </button>
-                <a className="btn btn-outline" href="/api/migration/sql?download=1">
+                <button type="button" className="btn btn-outline" onClick={download} disabled={!sql}>
                   {t('db.download')}
-                </a>
+                </button>
               </div>
             )}
             {index === 3 && (
