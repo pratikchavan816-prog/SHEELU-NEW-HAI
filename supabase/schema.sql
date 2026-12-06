@@ -166,6 +166,22 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- Slot availability helper. The booking page calls this to hide taken times.
+-- It is security definer on purpose: anonymous visitors only get the list of
+-- taken times, never the appointment rows (which RLS keeps private).
+create or replace function public.booked_slots(p_date date)
+returns table (slot text)
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select to_char(a.appointment_time, 'HH24:MI') as slot
+  from public.appointments a
+  where a.appointment_date = p_date
+    and a.status <> 'cancelled';
+$$;
+
 -- Records a successful sign-in. Called by the web app after login.
 create or replace function public.record_login(p_user_agent text default null)
 returns void
