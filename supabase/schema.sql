@@ -211,6 +211,13 @@ begin
   select s.id into v_salon from public.salons s where s.owner_id = v_uid limit 1;
 
   if v_salon is null then
+    -- This website serves exactly one salon. Never insert a second row, even
+    -- when the caller owns none, so a signed-in customer cannot add a salon.
+    if exists (select 1 from public.salons) then
+      raise exception 'salon already exists; only its owner can manage it'
+        using errcode = '42501';
+    end if;
+
     insert into public.salons (owner_id, name, whatsapp)
     values (
       v_uid,
